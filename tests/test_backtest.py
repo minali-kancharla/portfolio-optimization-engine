@@ -99,21 +99,21 @@ def test_compute_one_way_turnover_direct_cases():
     assert compute_one_way_turnover(w_a, w_a) == pytest.approx(0.0)
 
     w_switch = pd.Series([0.0, 1.0], index=["A", "B"])
-    assert compute_one_way_turnover(w_switch, w_a) == pytest.approx(1.0)
+    assert compute_one_way_turnover(w_switch, w_a) == pytest.approx(0.5)
 
     w_drifted = pd.Series([0.55 / 1.05, 0.50 / 1.05], index=["A", "B"])
     assert compute_one_way_turnover(w_a, w_drifted) == pytest.approx(1.0 / 42.0)
 
-    mismatched = pd.Series([0.5, 0.5], index=["B", "A"])
+    mismatched = pd.Series([0.5, 0.5], index=["A", "C"])
     with pytest.raises(ValueError, match="labels"):
         compute_one_way_turnover(w_a, mismatched)
 
 
 def test_walk_forward_hand_computed_drift_and_turnover_two_assets():
-    # Jan has 3 days (lookback=3), Feb has 2 days [0.10, 0.00] then [0.00, 0.00],
-    # Mar has 1 day so there are two eligible rebalances: Feb end and Mar end.
+    # 3 assets so max_weight=0.4 is feasible (1/3 <= 0.4); lookback=4 > 3 assets.
     idx = pd.DatetimeIndex(
         [
+            pd.Timestamp("2024-01-26"),
             pd.Timestamp("2024-01-29"),
             pd.Timestamp("2024-01-30"),
             pd.Timestamp("2024-01-31"),
@@ -124,13 +124,14 @@ def test_walk_forward_hand_computed_drift_and_turnover_two_assets():
     )
     rets = pd.DataFrame(
         {
-            "A": [0.005, -0.004, 0.003, 0.10, 0.00, 0.01],
-            "B": [0.004, 0.002, -0.001, 0.00, 0.00, 0.01],
+            "A": [0.002, 0.005, -0.004, 0.003, 0.10, 0.00, 0.01],
+            "B": [0.001, 0.004, 0.002, -0.001, 0.00, 0.00, 0.01],
+            "C": [0.002, 0.003, -0.002, 0.001, 0.05, 0.00, 0.01],
         },
         index=idx,
     )
     wf = run_walk_forward_backtest(
-        rets, lookback=3, risk_free_rate=0.0, trading_days=252
+        rets, lookback=4, risk_free_rate=0.0, trading_days=252
     )
     feb_days = pd.DatetimeIndex(
         [pd.Timestamp("2024-02-01"), pd.Timestamp("2024-02-29")]
@@ -143,7 +144,7 @@ def test_walk_forward_hand_computed_drift_and_turnover_two_assets():
     ].reset_index(drop=True)
     assert len(eq_hist) == 2
     assert np.isnan(float(eq_hist.loc[0, "turnover"]))
-    assert float(eq_hist.loc[1, "turnover"]) == pytest.approx(1.0 / 42.0)
+    assert float(eq_hist.loc[1, "turnover"]) == pytest.approx(1.0 / 63.0)
 
 
 def test_walk_forward_falls_back_on_noisy_negative_drift_window():
@@ -203,7 +204,7 @@ def test_walk_forward_strong_no_lookahead_on_weights_and_returns():
     ].reset_index(drop=True)
     pd.testing.assert_frame_equal(before_early_hist, after_early_hist)
 
-    early_days = rets.index[:-20]
+    early_days = res_before["daily_returns"].index[:-20]
     pd.testing.assert_frame_equal(
         res_before["daily_returns"].loc[early_days],
         res_after["daily_returns"].loc[early_days],
