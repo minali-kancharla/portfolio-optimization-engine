@@ -1,8 +1,11 @@
-from datetime import date, timedelta
+from datetime import date, datetime, timedelta, timezone
 import hashlib
+import json
 from pathlib import Path
 
 import pandas as pd
+
+from portfolio_engine.config import Config
 
 
 def exclusive_end(end_date: str) -> str:
@@ -99,3 +102,121 @@ def extract_close(raw: pd.DataFrame, tickers: tuple[str, ...]) -> pd.DataFrame:
         )
 
     return close_df.loc[:, list(tickers)].copy()
+
+def save_prices(prices: pd.DataFrame, path: Path | str) -> str:
+    """
+    Save a price DataFrame to CSV with a ``Date`` index column and return its
+    SHA-256 digest.
+
+    Raises
+    ------
+    TypeError
+        If ``prices`` is not a ``pd.DataFrame``.
+    ValueError
+        If ``prices`` is empty.
+    FileExistsError
+        If ``path`` already exists.
+    """
+    if not isinstance(prices, pd.DataFrame):
+        raise TypeError("Input 'prices' must be a pandas DataFrame.")
+
+    if prices.empty:
+        raise ValueError("Input 'prices' DataFrame must not be empty.")
+
+    file_path = Path(path)
+    if file_path.exists():
+        raise FileExistsError(f"Refusing to overwrite existing file: {file_path}")
+
+    file_path.parent.mkdir(parents=True, exist_ok=True)
+    prices.to_csv(file_path, index_label="Date")
+    return file_sha256(file_path)
+
+
+def load_prices(path: Path | str) -> pd.DataFrame:
+    """
+    Load a saved price CSV with ``Date`` parsed as the DataFrame index.
+
+    Raises
+    ------
+    FileNotFoundError
+        If ``path`` does not exist.
+    ValueError
+        If the loaded DataFrame contains no rows or cannot be parsed cleanly.
+    """
+    file_path = Path(path)
+    if not file_path.exists():
+        raise FileNotFoundError(f"Price file not found: {file_path}")
+
+    df = pd.read_csv(file_path, index_col="Date", parse_dates=["Date"])
+    if df.empty:
+        raise ValueError(f"Loaded price file contains no rows: {file_path}")
+
+    return df
+
+def build_manifest(
+    prices: pd.DataFrame,
+    sha256: str,
+    config: Config,
+    library_versions: dict[str, str],
+    downloaded_at: datetime,
+) -> dict[str, object]:
+    """
+    Build a reproducibility manifest dictionary for a saved price dataset.
+
+    Raises
+    ------
+    TypeError
+        If ``prices`` is not a ``pd.DataFrame``.
+    ValueError
+        If ``prices`` is empty, ``prices.columns`` does not match
+        ``config.tickers``, or ``downloaded_at`` is timezone-naive.
+    """
+    if not isinstance(prices, pd.DataFrame):
+        raise TypeError("Input 'prices' must be a pandas DataFrame.")
+
+    if prices.empty:
+        raise ValueError("Input 'prices' DataFrame must not be empty.")
+
+    actual_tickers = list(prices.columns)
+    expected_tickers = list(config.tickers)
+    if actual_tickers != expected_tickers:
+        raise ValueError(
+            f"Price columns {actual_tickers} do not match config tickers {expected_tickers}."
+        )
+
+    if downloaded_at.tzinfo is None or downloaded_at.tzinfo.utcoffset(downloaded_at) is None:
+        raise ValueError("Input 'downloaded_at' must be timezone-aware.")
+
+    first_ts = pd.Timestamp(prices.index[0])
+    last_ts = pd.Timestamp(prices.index[-1])
+    utc_timestamp = downloaded_at.astimezone(timezone.utc).isoformat()
+
+    return {
+        "tickers": expected_tickers,
+        "requested_start": config.start_date,
+        "requested_end": config.end_date,
+        "first_date": first_ts.strftime("%Y-%m-%d"),
+        "last_date": last_ts.strftime("%Y-%m-%d"),
+        "n_rows": int(len(prices)),
+        "auto_adjust": True,
+        "sha256": sha256,
+        "library_versions": dict(library_versions),
+        "downloaded_at_utc": utc_timestamp,
+    }
+
+def write_manifest(manifest: dict[str, object], path: Path | str) -> None:
+    """
+    Write a manifest dictionary as indented JSON without overwriting existing files.
+
+    Raises
+    ------
+    FileExistsError
+        If ``path`` already exists.
+    """
+    file_path = Path(path)
+    if file_path.exists():
+        raise FileExistsError(f"Refusing to overwrite existing file: {file_path}")
+
+    file_path.parent.mkdir(parents=True, exist_ok=True)
+    with file_path.open("w", encoding="utf-8") as f:
+        json.dump(manifest, f, indent=2)
