@@ -22,3 +22,4 @@ dist/
 # Downloaded data (reproduced by the download script, not stored in Git)
 data/*
 !data/.gitkeep
+!data/manifest.json

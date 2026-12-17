@@ -1,0 +1,23 @@
+{
+  "tickers": [
+    "AAPL",
+    "MSFT",
+    "NVDA",
+    "AMZN",
+    "GOOGL"
+  ],
+  "requested_start": "2021-12-16",
+  "requested_end": "2026-12-16",
+  "first_date": "2021-12-16",
+  "last_date": "2026-12-16",
+  "n_rows": 1255,
+  "auto_adjust": true,
+  "sha256": "fc5ed0afd9e0ae925e1c1ca8b3bb8bd47eacb6fb55ba378714a704e3c340773a",
+  "library_versions": {
+    "numpy": "2.5.5",
+    "pandas": "3.1.2",
+    "scipy": "1.18.1",
+    "yfinance": "1.8.0"
+  },
+  "downloaded_at_utc": "2026-12-17T21:32:31.275179+00:00"
+}
