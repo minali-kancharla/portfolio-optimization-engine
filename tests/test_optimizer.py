@@ -2,8 +2,11 @@ import numpy as np
 import pandas as pd
 import pytest
 
-from portfolio_engine.optimizer import minimum_variance_portfolio
-from portfolio_engine.portfolio import portfolio_variance
+from portfolio_engine.optimizer import (
+    maximum_sharpe_portfolio,
+    minimum_variance_portfolio,
+)
+from portfolio_engine.portfolio import portfolio_variance, sharpe_ratio
 
 
 def test_minimum_variance_two_asset_uncorrelated_analytic():
@@ -124,9 +127,13 @@ def test_minimum_variance_beats_equal_weights_and_1000_dirichlet_portfolios():
         assert opt_var <= portfolio_variance(rand_w, cov) + 1e-12
 
 
-def test_minimum_variance_rejects_invalid_covariance_and_solver_failure(monkeypatch):
+def test_minimum_variance_rejects_invalid_covariance_and_solver_failure(
+    monkeypatch,
+):
     with pytest.raises(TypeError, match="DataFrame"):
-        minimum_variance_portfolio([[0.04, 0.0], [0.0, 0.09]])  # type: ignore[arg-type]
+        minimum_variance_portfolio(
+            [[0.04, 0.0], [0.0, 0.09]]  # type: ignore[arg-type]
+        )
 
     non_square = pd.DataFrame(
         [[0.04, 0.01, 0.0], [0.01, 0.09, 0.0]],
@@ -169,3 +176,237 @@ def test_minimum_variance_rejects_invalid_covariance_and_solver_failure(monkeypa
     )
     with pytest.raises(RuntimeError, match="forced failure"):
         minimum_variance_portfolio(valid_cov)
+
+
+def test_maximum_sharpe_two_asset_uncorrelated_analytic():
+    tickers = ["A", "B"]
+    mu = pd.Series([0.10, 0.14], index=tickers)
+    cov = pd.DataFrame(
+        [[0.20**2, 0.0], [0.0, 0.30**2]],
+        index=tickers,
+        columns=tickers,
+    )
+    rf = 0.02
+
+    w = maximum_sharpe_portfolio(mu, cov, risk_free_rate=rf, allow_short=False)
+    assert w.to_numpy() == pytest.approx([0.6, 0.4], abs=1e-6)
+
+
+def test_maximum_sharpe_matches_closed_form_three_asset():
+    tickers = ["AAPL", "MSFT", "GOOGL"]
+    mu = pd.Series([0.15, 0.11, 0.13], index=tickers)
+    cov = pd.DataFrame(
+        [
+            [0.05, 0.012, 0.008],
+            [0.012, 0.04, 0.006],
+            [0.008, 0.006, 0.06],
+        ],
+        index=tickers,
+        columns=tickers,
+    )
+    rf = 0.03
+
+    excess = (mu - rf).to_numpy()
+    raw = np.linalg.solve(cov.to_numpy(), excess)
+    closed_form = raw / np.sum(raw)
+    assert np.all(closed_form > 0.0)
+
+    w_long = maximum_sharpe_portfolio(
+        mu, cov, risk_free_rate=rf, allow_short=False
+    )
+    w_short = maximum_sharpe_portfolio(
+        mu, cov, risk_free_rate=rf, allow_short=True
+    )
+
+    assert w_long.to_numpy() == pytest.approx(closed_form, abs=1e-6)
+    assert w_short.to_numpy() == pytest.approx(closed_form, abs=1e-6)
+
+
+def test_maximum_sharpe_beats_equal_weights_and_1000_dirichlet_portfolios():
+    tickers = ["A", "B", "C", "D"]
+    mu = pd.Series([0.09, 0.14, 0.11, 0.16], index=tickers)
+    cov = pd.DataFrame(
+        [
+            [0.05, 0.01, 0.015, 0.005],
+            [0.01, 0.08, 0.02, 0.01],
+            [0.015, 0.02, 0.04, 0.01],
+            [0.005, 0.01, 0.01, 0.09],
+        ],
+        index=tickers,
+        columns=tickers,
+    )
+    rf = 0.02
+    n = len(tickers)
+
+    opt_w = maximum_sharpe_portfolio(
+        mu, cov, risk_free_rate=rf, allow_short=False
+    )
+    opt_sr = sharpe_ratio(opt_w, mu, cov, rf)
+
+    equal_w = np.full(n, 1.0 / n)
+    assert opt_sr >= sharpe_ratio(equal_w, mu, cov, rf) - 1e-9
+
+    rng = np.random.default_rng(0)
+    for rand_w in rng.dirichlet(np.ones(n), size=1000):
+        assert opt_sr >= sharpe_ratio(rand_w, mu, cov, rf) - 1e-9
+
+
+def test_maximum_sharpe_respects_max_weight_cap_across_five_assets():
+    tickers = ["A", "B", "C", "D", "E"]
+    mu = pd.Series([0.08, 0.12, 0.24, 0.10, 0.14], index=tickers)
+    cov = pd.DataFrame(
+        [
+            [0.04, 0.01, 0.005, 0.008, 0.004],
+            [0.01, 0.06, 0.012, 0.007, 0.009],
+            [0.005, 0.012, 0.09, 0.01, 0.015],
+            [0.008, 0.007, 0.01, 0.05, 0.006],
+            [0.004, 0.009, 0.015, 0.006, 0.07],
+        ],
+        index=tickers,
+        columns=tickers,
+    )
+    rf = 0.02
+    cap = 0.25
+
+    uncapped = maximum_sharpe_portfolio(
+        mu, cov, risk_free_rate=rf, max_weight=1.0
+    )
+    assert uncapped.max() > cap          # the cap is actually binding
+
+    capped = maximum_sharpe_portfolio(
+        mu, cov, risk_free_rate=rf, max_weight=cap
+    )
+    assert capped.sum() == pytest.approx(1.0, abs=1e-9)
+    assert (capped >= -1e-12).all()
+    assert (capped <= cap + 1e-6).all()
+    assert capped.max() == pytest.approx(cap, abs=1e-6)   # something sits at the cap
+    assert sharpe_ratio(capped, mu, cov, rf) <= sharpe_ratio(uncapped, mu, cov, rf) + 1e-9
+
+def test_maximum_sharpe_exact_one_over_n_cap_yields_equal_weights():
+    tickers = ["A", "B", "C", "D", "E"]
+    mu = pd.Series([0.08, 0.12, 0.18, 0.10, 0.15], index=tickers)
+    cov = pd.DataFrame(
+        [
+            [0.04, 0.01, 0.005, 0.008, 0.004],
+            [0.01, 0.06, 0.012, 0.007, 0.009],
+            [0.005, 0.012, 0.09, 0.01, 0.015],
+            [0.008, 0.007, 0.01, 0.05, 0.006],
+            [0.004, 0.009, 0.015, 0.006, 0.07],
+        ],
+        index=tickers,
+        columns=tickers,
+    )
+
+    w = maximum_sharpe_portfolio(mu, cov, risk_free_rate=0.02, max_weight=0.2)
+    assert w.to_numpy() == pytest.approx(np.full(5, 0.2), abs=1e-9)
+
+
+def test_maximum_sharpe_rejects_when_all_mu_at_or_below_rf():
+    tickers = ["A", "B"]
+    mu = pd.Series([0.02, 0.015], index=tickers)
+    cov = pd.DataFrame(
+        [[0.04, 0.01], [0.01, 0.09]],
+        index=tickers,
+        columns=tickers,
+    )
+
+    with pytest.raises(ValueError, match="risk_free_rate"):
+        maximum_sharpe_portfolio(mu, cov, risk_free_rate=0.02)
+
+
+def test_maximum_sharpe_rejects_low_cap_and_mismatched_labels():
+    tickers = ["A", "B", "C"]
+    mu = pd.Series([0.10, 0.12, 0.14], index=tickers)
+    cov = pd.DataFrame(
+        [
+            [0.04, 0.01, 0.0],
+            [0.01, 0.06, 0.01],
+            [0.0, 0.01, 0.09],
+        ],
+        index=tickers,
+        columns=tickers,
+    )
+
+    with pytest.raises(ValueError, match="max_weight"):
+        maximum_sharpe_portfolio(mu, cov, risk_free_rate=0.02, max_weight=0.25)
+
+    mismatched_mu = pd.Series([0.10, 0.12, 0.14], index=["A", "C", "B"])
+    with pytest.raises(ValueError, match="labels"):
+        maximum_sharpe_portfolio(mismatched_mu, cov, risk_free_rate=0.02)
+
+
+def test_maximum_sharpe_input_guards_and_solver_failure(monkeypatch):
+    tickers = ["A", "B"]
+    mu = pd.Series([0.10, 0.14], index=tickers)
+    cov = pd.DataFrame(
+        [[0.04, 0.01], [0.01, 0.09]],
+        index=tickers,
+        columns=tickers,
+    )
+
+    with pytest.raises(TypeError, match="Series"):
+        maximum_sharpe_portfolio(
+            [0.10, 0.14],  # type: ignore[arg-type]
+            cov,
+            risk_free_rate=0.02,
+        )
+
+    for bad_cap in (True, "0.5"):
+        with pytest.raises(TypeError, match="max_weight"):
+            maximum_sharpe_portfolio(
+                mu,
+                cov,
+                risk_free_rate=0.02,
+                max_weight=bad_cap,  # type: ignore[arg-type]
+            )
+
+    for bad_val in (float("nan"), 1.2):
+        with pytest.raises(ValueError, match="max_weight"):
+            maximum_sharpe_portfolio(
+                mu, cov, risk_free_rate=0.02, max_weight=bad_val
+            )
+
+    with pytest.raises(ValueError, match="x0"):
+        maximum_sharpe_portfolio(
+            mu, cov, risk_free_rate=0.02, x0=[0.5, 0.3, 0.2]
+        )
+
+    class DummyResult:
+        success = False
+        message = "forced max-sharpe failure"
+        x = np.array([0.5, 0.5])
+
+    monkeypatch.setattr(
+        "portfolio_engine.optimizer.minimize",
+        lambda *args, **kwargs: DummyResult(),
+    )
+    with pytest.raises(RuntimeError, match="forced max-sharpe failure"):
+        maximum_sharpe_portfolio(mu, cov, risk_free_rate=0.02)
+
+
+def test_maximum_sharpe_robust_across_random_and_corner_starting_points():
+    tickers = ["A", "B", "C"]
+    mu = pd.Series([0.08, 0.13, 0.16], index=tickers)
+    cov = pd.DataFrame(
+        [
+            [0.04, 0.01, 0.005],
+            [0.01, 0.07, 0.012],
+            [0.005, 0.012, 0.10],
+        ],
+        index=tickers,
+        columns=tickers,
+    )
+    rf = 0.02
+    base_w = maximum_sharpe_portfolio(mu, cov, risk_free_rate=rf)
+    base_sr = sharpe_ratio(base_w, mu, cov, rf)
+
+    starts = [[1.0, 0.0, 0.0]]
+    rng = np.random.default_rng(42)
+    starts.extend(rng.dirichlet(np.ones(len(tickers)), size=5))
+
+    for start in starts:
+        alt_w = maximum_sharpe_portfolio(mu, cov, risk_free_rate=rf, x0=start)
+        assert sharpe_ratio(alt_w, mu, cov, rf) == pytest.approx(
+            base_sr, abs=1e-5
+        )
+        assert alt_w.to_numpy() == pytest.approx(base_w.to_numpy(), abs=1e-4)
