@@ -5,8 +5,10 @@ from numbers import Integral
 import numpy as np
 import pandas as pd
 
+from portfolio_engine.constraints import max_feasible_return
+
 from portfolio_engine.optimizer import (
-    _max_feasible_return,
+    max_feasible_return,
     _validate_covariance_dataframe,
     _validate_max_weight,
     _validate_mu_series,
