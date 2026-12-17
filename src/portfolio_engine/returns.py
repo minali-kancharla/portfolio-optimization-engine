@@ -11,7 +11,7 @@ def simple_returns(prices: pd.DataFrame) -> pd.DataFrame:
     ----------
     prices : pd.DataFrame
         DataFrame of historical prices indexed by date (rows must be in
-        chronological order) with asset names as columns.
+        chronological order with unique dates) with asset names as columns.
 
     Returns
     -------
@@ -25,8 +25,8 @@ def simple_returns(prices: pd.DataFrame) -> pd.DataFrame:
         If `prices` is not a pandas DataFrame or contains non-numeric columns.
     ValueError
         If `prices` has fewer than two rows, contains missing values, contains
-        any price less than or equal to zero, contains infinite values, or is
-        not sorted in chronological order.
+        any price less than or equal to zero, contains infinite values, is
+        not sorted in chronological order, or contains duplicate dates.
     """
     if not isinstance(prices, pd.DataFrame):
         raise TypeError("Input 'prices' must be a pandas DataFrame.")
@@ -52,6 +52,8 @@ def simple_returns(prices: pd.DataFrame) -> pd.DataFrame:
     if not prices.index.is_monotonic_increasing:
         raise ValueError("Input 'prices' must be sorted in chronological order.")
 
+    if not prices.index.is_unique:
+        raise ValueError("Input 'prices' contains duplicate dates.")
+
     returns = prices.pct_change().iloc[1:]
-    returns.columns = prices.columns
     return returns

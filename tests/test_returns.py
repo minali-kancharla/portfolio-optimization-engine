@@ -10,10 +10,28 @@ def test_rejects_wrong_type():
         simple_returns([100.0, 110.0, 99.0])  # type: ignore[arg-type]
 
 
+def test_rejects_non_numeric_columns():
+    dates = pd.date_range("2026-01-01", periods=2, freq="D")
+    prices = pd.DataFrame(
+        {"AAPL": [100.0, 110.0], "NOTE": ["a", "b"]},
+        index=dates,
+    )
+    with pytest.raises(TypeError, match="non-numeric"):
+        simple_returns(prices)
+
+
+def test_rejects_numeric_strings():
+    prices = pd.DataFrame(
+        {"AAPL": ["100.0", "110.0", "99.0"]},
+        index=pd.date_range("2026-01-01", periods=3, freq="D"),
+    )
+    with pytest.raises(TypeError, match="non-numeric"):
+        simple_returns(prices)
+
+
 def test_rejects_too_few_rows():
     dates = pd.date_range("2026-01-01", periods=1, freq="D")
     prices = pd.DataFrame({"AAPL": [100.0]}, index=dates)
-
     with pytest.raises(ValueError, match="at least two rows"):
         simple_returns(prices)
 
@@ -36,6 +54,15 @@ def test_rejects_non_positive_prices():
         simple_returns(prices)
 
 
+def test_rejects_negative_prices():
+    prices = pd.DataFrame(
+        {"AAPL": [100.0, -5.0, 105.0]},
+        index=pd.date_range("2026-01-01", periods=3, freq="D"),
+    )
+    with pytest.raises(ValueError, match="non-positive"):
+        simple_returns(prices)
+
+
 def test_rejects_infinite_prices():
     prices = pd.DataFrame(
         {"AAPL": [100.0, np.inf, 105.0]},
@@ -48,8 +75,14 @@ def test_rejects_infinite_prices():
 def test_rejects_unsorted_dates():
     dates = pd.DatetimeIndex(["2026-01-02", "2026-01-01", "2026-01-03"])
     prices = pd.DataFrame({"AAPL": [110.0, 100.0, 105.0]}, index=dates)
-
     with pytest.raises(ValueError, match="chronological order"):
+        simple_returns(prices)
+
+
+def test_rejects_duplicate_dates():
+    dates = pd.DatetimeIndex(["2026-01-01", "2026-01-01", "2026-01-02"])
+    prices = pd.DataFrame({"AAPL": [100.0, 110.0, 105.0]}, index=dates)
+    with pytest.raises(ValueError, match="duplicate"):
         simple_returns(prices)
 
 
