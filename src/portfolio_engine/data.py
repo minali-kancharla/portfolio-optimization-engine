@@ -1,4 +1,34 @@
+from datetime import date, timedelta
+import hashlib
+from pathlib import Path
+
 import pandas as pd
+
+
+def exclusive_end(end_date: str) -> str:
+    """
+    Convert an inclusive ``"YYYY-MM-DD"`` end date into an exclusive end date
+    for APIs (such as ``yfinance``) that treat ``end`` as non-inclusive.
+
+    Raises
+    ------
+    ValueError
+        If ``end_date`` is not a valid ``YYYY-MM-DD`` date string.
+    """
+    parsed = date.fromisoformat(end_date)
+    return (parsed + timedelta(days=1)).isoformat()
+
+
+def file_sha256(path: Path | str) -> str:
+    """
+    Compute the hex-encoded SHA-256 digest of a file by reading in 64 KiB chunks.
+    """
+    file_path = Path(path)
+    digest = hashlib.sha256()
+    with file_path.open("rb") as f:
+        for chunk in iter(lambda: f.read(65536), b""):
+            digest.update(chunk)
+    return digest.hexdigest()
 
 
 def extract_close(raw: pd.DataFrame, tickers: tuple[str, ...]) -> pd.DataFrame:

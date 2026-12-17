@@ -1,7 +1,7 @@
 import pandas as pd
 import pytest
 
-from portfolio_engine.data import extract_close
+from portfolio_engine.data import exclusive_end, extract_close, file_sha256
 
 
 def _fake_download(msft_close: list[float] | None = None) -> pd.DataFrame:
@@ -14,6 +14,59 @@ def _fake_download(msft_close: list[float] | None = None) -> pd.DataFrame:
         [110.0, msft_values[2], 950_000, 900_000],
     ]
     return pd.DataFrame(data, index=dates, columns=columns)
+
+
+def test_exclusive_end_standard_date():
+    assert exclusive_end("2026-12-16") == "2026-12-17"
+
+
+def test_exclusive_end_year_rollover():
+    assert exclusive_end("2026-12-31") == "2027-01-01"
+
+
+def test_exclusive_end_leap_day_from_feb_28():
+    assert exclusive_end("2028-02-28") == "2028-02-29"
+
+
+def test_exclusive_end_after_leap_day():
+    assert exclusive_end("2028-02-29") == "2028-03-01"
+
+
+def test_exclusive_end_rejects_invalid_date():
+    with pytest.raises(ValueError):
+        exclusive_end("not-a-date")
+
+
+def test_file_sha256_known_value(tmp_path):
+    f = tmp_path / "sample.txt"
+    f.write_bytes(b"abc")
+    assert file_sha256(f) == (
+        "ba7816bf8f01cfea414140de5dae2223b00361a396177a9cb410ff61f20015ad"
+    )
+
+
+def test_file_sha256_accepts_string_path(tmp_path):
+    f = tmp_path / "sample.txt"
+    f.write_bytes(b"abc")
+
+    assert file_sha256(str(f)) == file_sha256(f)
+
+
+def test_file_sha256_missing_file_raises(tmp_path):
+    missing = tmp_path / "does_not_exist.csv"
+    with pytest.raises(FileNotFoundError):
+        file_sha256(missing)
+
+
+def test_file_sha256_changes_when_byte_changes(tmp_path):
+    f = tmp_path / "data.csv"
+    f.write_bytes(b"AAPL,100.0\n")
+    original_hash = file_sha256(f)
+
+    f.write_bytes(b"AAPL,100.1\n")
+    updated_hash = file_sha256(f)
+
+    assert updated_hash != original_hash
 
 
 def test_extract_close_orders_requested_tickers():
@@ -65,30 +118,12 @@ def test_extract_close_rejects_missing_close_field():
         extract_close(raw, ("AAPL",))
 
 
-def test_extract_close_rejects_string_tickers():
-    raw = _fake_download()
-
-    with pytest.raises(TypeError, match="tuple"):
-        extract_close(raw, "AAPL")  # type: ignore[arg-type]
-
-
-def test_extract_close_filters_subset_without_volume():
-    raw = _fake_download()
-
-    result = extract_close(raw, ("AAPL",))
-
-    assert len(result.columns) == 1
-    assert list(result.columns) == ["AAPL"]
-    assert "Volume" not in result.columns
-    assert not isinstance(result.columns, pd.MultiIndex)
-    assert result["AAPL"].tolist() == pytest.approx([100.0, 105.0, 110.0])
-
-
 def test_extract_close_rejects_missing_ticker_by_name():
     raw = _fake_download()
 
     with pytest.raises(ValueError, match="NVDA"):
         extract_close(raw, ("AAPL", "NVDA"))
+
 
 def test_extract_close_rejects_all_nan_ticker_by_name():
     raw = _fake_download(msft_close=[float("nan"), float("nan"), float("nan")])
@@ -109,3 +144,22 @@ def test_extract_close_rejects_empty_tickers():
 
     with pytest.raises(ValueError, match="empty"):
         extract_close(raw, ())
+
+
+def test_extract_close_rejects_string_tickers():
+    raw = _fake_download()
+
+    with pytest.raises(TypeError, match="tuple"):
+        extract_close(raw, "AAPL")  # type: ignore[arg-type]
+
+
+def test_extract_close_filters_subset_without_volume():
+    raw = _fake_download()
+
+    result = extract_close(raw, ("AAPL",))
+
+    assert len(result.columns) == 1
+    assert list(result.columns) == ["AAPL"]
+    assert "Volume" not in result.columns
+    assert not isinstance(result.columns, pd.MultiIndex)
+    assert result["AAPL"].tolist() == pytest.approx([100.0, 105.0, 110.0])
