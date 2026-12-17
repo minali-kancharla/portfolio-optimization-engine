@@ -7,6 +7,7 @@ import pytest
 from portfolio_engine.config import Config
 from portfolio_engine.data import (
     build_manifest,
+    download_prices,
     exclusive_end,
     extract_close,
     file_sha256,
@@ -14,7 +15,6 @@ from portfolio_engine.data import (
     save_prices,
     write_manifest,
 )
-
 
 def _fake_download(msft_close: list[float] | None = None) -> pd.DataFrame:
     dates = pd.date_range("2026-01-01", periods=3, freq="D")
@@ -395,3 +395,47 @@ def test_build_manifest_rejects_mismatched_columns_and_config_tickers():
             library_versions={},
             downloaded_at=downloaded_at,
         )
+
+def test_download_prices_passes_expected_arguments(monkeypatch):
+    calls = {}
+
+    def fake_download(*args, **kwargs):
+        calls.update(kwargs)
+        return _fake_download()
+
+    monkeypatch.setattr("portfolio_engine.data.yf.download", fake_download)
+    cfg = Config(tickers=("AAPL", "MSFT"), start_date="2026-01-01", end_date="2026-01-03")
+
+    result = download_prices(cfg)
+
+    assert calls["end"] == "2026-01-04"
+    assert calls["auto_adjust"] is True
+    assert list(result.columns) == ["AAPL", "MSFT"]
+
+
+def test_download_prices_passes_ticker_list_and_start_date(monkeypatch):
+    calls = {}
+
+    def fake_download(*args, **kwargs):
+        calls.update(kwargs)
+        return _fake_download()
+
+    monkeypatch.setattr("portfolio_engine.data.yf.download", fake_download)
+    cfg = Config(tickers=("AAPL", "MSFT"), start_date="2026-01-01", end_date="2026-01-03")
+
+    download_prices(cfg)
+
+    assert calls["tickers"] == ["AAPL", "MSFT"]
+    assert isinstance(calls["tickers"], list)
+    assert calls["start"] == "2026-01-01"
+
+
+def test_download_prices_rejects_stale_last_date(monkeypatch):
+    def fake_download(*args, **kwargs):
+        return _fake_download()
+
+    monkeypatch.setattr("portfolio_engine.data.yf.download", fake_download)
+    cfg = Config(tickers=("AAPL", "MSFT"), start_date="2026-01-01", end_date="2026-03-01")
+
+    with pytest.raises(ValueError, match="2026-01-03"):
+        download_prices(cfg)

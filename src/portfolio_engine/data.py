@@ -4,9 +4,8 @@ import json
 from pathlib import Path
 
 import pandas as pd
-
+import yfinance as yf
 from portfolio_engine.config import Config
-
 
 def exclusive_end(end_date: str) -> str:
     """
@@ -32,7 +31,6 @@ def file_sha256(path: Path | str) -> str:
         for chunk in iter(lambda: f.read(65536), b""):
             digest.update(chunk)
     return digest.hexdigest()
-
 
 def extract_close(raw: pd.DataFrame, tickers: tuple[str, ...]) -> pd.DataFrame:
     """
@@ -131,7 +129,6 @@ def save_prices(prices: pd.DataFrame, path: Path | str) -> str:
     prices.to_csv(file_path, index_label="Date")
     return file_sha256(file_path)
 
-
 def load_prices(path: Path | str) -> pd.DataFrame:
     """
     Load a saved price CSV with ``Date`` parsed as the DataFrame index.
@@ -220,3 +217,35 @@ def write_manifest(manifest: dict[str, object], path: Path | str) -> None:
     file_path.parent.mkdir(parents=True, exist_ok=True)
     with file_path.open("w", encoding="utf-8") as f:
         json.dump(manifest, f, indent=2)
+
+def download_prices(config: Config) -> pd.DataFrame:
+    """
+    Download historical price data via ``yfinance``, extract adjusted ``Close``
+    columns in ``config.tickers`` order, and verify freshness against
+    ``config.end_date``.
+
+    Raises
+    ------
+    ValueError
+        If the downloaded data's last date is more than 5 calendar days before
+        ``config.end_date``, or if validation in ``extract_close`` fails.
+    """
+    raw = yf.download(
+        tickers=list(config.tickers),
+        start=config.start_date,
+        end=exclusive_end(config.end_date),
+        auto_adjust=True,
+        progress=False,
+    )
+    prices = extract_close(raw, config.tickers)
+
+    last_date = pd.Timestamp(prices.index[-1])
+    expected_end = pd.Timestamp(config.end_date)
+    staleness_days = (expected_end - last_date).days
+    if staleness_days > 5:
+        raise ValueError(
+            f"Downloaded data ends on {last_date.strftime('%Y-%m-%d')}, which is "
+            f"{staleness_days} days before requested end_date {expected_end.strftime('%Y-%m-%d')}."
+        )
+
+    return prices
