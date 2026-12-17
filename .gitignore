@@ -1,0 +1,24 @@
+# Virtual environment
+.venv/
+
+# Python build and cache files
+__pycache__/
+*.py[cod]
+*.egg-info/
+build/
+dist/
+
+# Tool caches
+.pytest_cache/
+.ipynb_checkpoints/
+
+# Secrets and local settings
+.env
+.vscode/
+
+# macOS
+.DS_Store
+
+# Downloaded data (reproduced by the download script, not stored in Git)
+data/*
+!data/.gitkeep
