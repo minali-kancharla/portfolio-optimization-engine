@@ -6,65 +6,129 @@ import matplotlib.pyplot as plt
 import numpy as np
 import pandas as pd
 
-from portfolio_engine.optimizer import maximum_sharpe_portfolio, minimum_variance_portfolio
-from portfolio_engine.portfolio import (
-    portfolio_return,
-    portfolio_volatility,
-    validate_weights,
+from portfolio_engine.portfolio import portfolio_return, portfolio_volatility
+from portfolio_engine.validation import (
+    validate_covariance_dataframe,
+    validate_mu_series,
 )
+
+_REQUIRED_FRONTIER_COLUMNS = ("volatility", "return")
+
+_LINE_COLORS = [
+    "#1f77b4",  # blue
+    "#ff7f0e",  # orange
+    "#8c564b",  # brown
+    "#e377c2",  # pink
+]
+
+_PORTFOLIO_STYLES: list[tuple[str, str]] = [
+    ("#2ca02c", "s"),  # green square
+    ("#17becf", "^"),  # cyan triangle up
+    ("#bcbd22", "v"),  # olive triangle down
+    ("#d62728", "*"),  # red star
+    ("#9467bd", "D"),  # purple diamond
+]
+
+
+def _validate_frontiers(frontiers: dict[str, pd.DataFrame]) -> None:
+    if len(frontiers) > len(_LINE_COLORS):
+        raise ValueError(
+            f"Received {len(frontiers)} frontiers, but only "
+            f"{len(_LINE_COLORS)} distinct line colors are configured."
+        )
+    for label, df in frontiers.items():
+        if not isinstance(df, pd.DataFrame):
+            raise ValueError(
+                f"Frontier '{label}' must be a pandas DataFrame."
+            )
+        missing = [
+            col for col in _REQUIRED_FRONTIER_COLUMNS if col not in df.columns
+        ]
+        if missing:
+            missing_str = ", ".join(missing)
+            raise ValueError(
+                f"Frontier '{label}' is missing required columns: "
+                f"{missing_str}."
+            )
+
+
+def _validate_portfolios(portfolios: dict[str, pd.Series]) -> None:
+    if len(portfolios) > len(_PORTFOLIO_STYLES):
+        raise ValueError(
+            f"Received {len(portfolios)} portfolios, but only "
+            f"{len(_PORTFOLIO_STYLES)} distinct marker styles are configured."
+        )
 
 
 def plot_efficient_frontier(
-    frontier_df: pd.DataFrame,
+    frontiers: dict[str, pd.DataFrame],
+    portfolios: dict[str, pd.Series],
     mu: pd.Series,
     cov: pd.DataFrame,
-    risk_free_rate: float,
-    output_path: str | Path = "efficient_frontier.png",
+    output_path: Path,
+    show_assets: bool = True,
 ) -> Path:
-    """Plot the efficient frontier along with benchmark portfolios and save to disk."""
-    tickers = list(mu.index)
-    eq_weights = validate_weights(
-        pd.Series(np.full(len(tickers), 1.0 / len(tickers)), index=tickers),
-        tickers,
-    )
-    mv_weights = minimum_variance_portfolio(cov, allow_short=False)
-    ms_weights = maximum_sharpe_portfolio(
-        mu, cov, risk_free_rate=risk_free_rate, allow_short=False, max_weight=1.0
-    )
+    """Draw frontier curves, portfolio markers, and optional asset dots to a file."""
+    validate_covariance_dataframe(cov)
+    validate_mu_series(mu, cov)
+    _validate_frontiers(frontiers)
+    _validate_portfolios(portfolios)
 
     out = Path(output_path)
     out.parent.mkdir(parents=True, exist_ok=True)
 
-    fig, ax = plt.subplots(figsize=(8.5, 5.5))
-    ax.plot(
-        frontier_df["volatility"],
-        frontier_df["return"],
-        marker="o",
-        markersize=3.5,
-        linewidth=2,
-        label="Efficient Frontier",
-    )
+    fig, ax = plt.subplots(figsize=(9.0, 6.0))
 
-    benchmarks = [
-        ("Equal Weight", eq_weights, "s"),
-        ("Min Variance", mv_weights, "^"),
-        ("Max Sharpe", ms_weights, "*"),
-    ]
-    for label, weights, marker in benchmarks:
+    for idx, (label, df) in enumerate(frontiers.items()):
+        color = _LINE_COLORS[idx]
+        ax.plot(
+            df["volatility"],
+            df["return"],
+            linewidth=2.2,
+            color=color,
+            label=f"Frontier: {label}",
+        )
+
+    for idx, (label, weights) in enumerate(portfolios.items()):
+        color, marker = _PORTFOLIO_STYLES[idx]
+        ret = portfolio_return(weights, mu)
+        vol = portfolio_volatility(weights, cov)
         ax.scatter(
-            portfolio_volatility(weights, cov),
-            portfolio_return(weights, mu),
+            vol,
+            ret,
+            color=color,
             marker=marker,
-            s=90,
-            zorder=5,
+            s=95,
+            zorder=6,
             label=label,
         )
+
+    if show_assets:
+        vols = np.sqrt(np.diag(cov.to_numpy(dtype=float)))
+        for ticker, vol in zip(cov.columns, vols):
+            asset_ret = float(mu.loc[ticker])
+            ax.scatter(
+                float(vol),
+                asset_ret,
+                color="#4a4a4a",
+                marker="o",
+                s=45,
+                alpha=0.85,
+                zorder=4,
+            )
+            ax.annotate(
+                str(ticker),
+                (float(vol), asset_ret),
+                textcoords="offset points",
+                xytext=(6, 4),
+                fontsize=9,
+            )
 
     ax.set_title("Mean-Variance Efficient Frontier")
     ax.set_xlabel("Annualized Volatility")
     ax.set_ylabel("Annualized Expected Return")
     ax.grid(True, alpha=0.3)
-    ax.legend()
+    ax.legend(loc="best", fontsize=8.5)
     fig.tight_layout()
     fig.savefig(out, dpi=150)
     plt.close(fig)

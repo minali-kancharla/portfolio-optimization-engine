@@ -1,16 +1,14 @@
 from pathlib import Path
 
-import matplotlib
 import numpy as np
 import pandas as pd
 import pytest
 
-matplotlib.use("Agg")
-
+from portfolio_engine.constraints import max_feasible_return
 from portfolio_engine.frontier import build_efficient_frontier
 from portfolio_engine.optimizer import (
-    _max_feasible_return,
     maximum_sharpe_portfolio,
+    minimum_variance_for_target_return,
     minimum_variance_portfolio,
 )
 from portfolio_engine.plotting import plot_efficient_frontier
@@ -19,13 +17,7 @@ from portfolio_engine.portfolio import (
     portfolio_volatility,
     sharpe_ratio,
 )
-from portfolio_engine.constraints import max_feasible_return
-from portfolio_engine.frontier import build_efficient_frontier
-from portfolio_engine.optimizer import (
-    maximum_sharpe_portfolio,
-    minimum_variance_for_target_return,
-    minimum_variance_portfolio,
-)
+
 
 def _sample_inputs() -> tuple[pd.Series, pd.DataFrame]:
     tickers = ["AAPL", "MSFT", "NVDA"]
@@ -45,7 +37,9 @@ def _sample_inputs() -> tuple[pd.Series, pd.DataFrame]:
 def test_frontier_row_count_and_exact_columns():
     mu, cov = _sample_inputs()
     n_points = 10
-    df = build_efficient_frontier(mu, cov, risk_free_rate=0.02, n_points=n_points)
+    df = build_efficient_frontier(
+        mu, cov, risk_free_rate=0.02, n_points=n_points
+    )
 
     assert len(df) == n_points
     expected_cols = [
@@ -73,7 +67,7 @@ def test_frontier_weights_sum_to_one_and_return_matches_target():
     assert returns_arr == pytest.approx(targets_arr, abs=1e-8)
 
 
-def test_frontier_first_row_matches_min_variance_and_last_matches_max_feasible():
+def test_frontier_first_row_matches_min_variance_and_last_matches_max():
     mu, cov = _sample_inputs()
     df = build_efficient_frontier(mu, cov, risk_free_rate=0.02, n_points=15)
 
@@ -81,10 +75,12 @@ def test_frontier_first_row_matches_min_variance_and_last_matches_max_feasible()
     mv_vol = portfolio_volatility(mv_w, cov)
 
     assert df["volatility"].iloc[0] == pytest.approx(mv_vol, abs=1e-7)
-    first_weights = df[["weight_AAPL", "weight_MSFT", "weight_NVDA"]].iloc[0].to_numpy()
+    first_weights = (
+        df[["weight_AAPL", "weight_MSFT", "weight_NVDA"]].iloc[0].to_numpy()
+    )
     assert first_weights == pytest.approx(mv_w.to_numpy(), abs=1e-6)
 
-    expected_max = _max_feasible_return(mu.to_numpy(), max_weight=1.0)
+    expected_max = max_feasible_return(mu.to_numpy(), max_weight=1.0)
     assert df["return"].iloc[-1] == pytest.approx(expected_max, abs=1e-7)
 
 
@@ -110,7 +106,7 @@ def test_frontier_no_dominated_rows_above_min_variance_return():
     assert (df["return"].to_numpy() >= mv_ret - 1e-8).all()
 
 
-def test_frontier_capped_respects_bound_and_has_at_least_uncapped_vol():
+def test_frontier_capped_respects_bound_and_matches_exact_uncapped_vol():
     mu, cov = _sample_inputs()
     cap = 0.4
     uncapped_df = build_efficient_frontier(
@@ -168,30 +164,121 @@ def test_frontier_guards_and_degenerate_case():
     with pytest.raises(ValueError, match="max_weight"):
         build_efficient_frontier(mu, cov, max_weight=0.2)
 
-    bad_labels_mu = pd.Series([0.14, 0.11, 0.22], index=["MSFT", "AAPL", "NVDA"])
+    bad_labels_mu = pd.Series(
+        [0.14, 0.11, 0.22], index=["MSFT", "AAPL", "NVDA"]
+    )
     with pytest.raises(ValueError, match="labels"):
         build_efficient_frontier(bad_labels_mu, cov)
 
     with pytest.raises(TypeError, match="Series"):
-        build_efficient_frontier([0.14, 0.11, 0.22], cov)  # type: ignore[arg-type]
+        build_efficient_frontier(
+            [0.14, 0.11, 0.22], cov  # type: ignore[arg-type]
+        )
 
     equal_mu = pd.Series([0.12, 0.12, 0.12], index=mu.index)
     with pytest.raises(ValueError, match="degenerate"):
         build_efficient_frontier(equal_mu, cov, n_points=5)
 
 
+def test_capped_max_sharpe_lies_on_capped_frontier():
+    tickers = ["A", "B", "C", "D"]
+    mu = pd.Series([0.07, 0.11, 0.28, 0.14], index=tickers)
+    cov = pd.DataFrame(
+        [
+            [0.04, 0.010, 0.006, 0.008],
+            [0.010, 0.06, 0.010, 0.009],
+            [0.006, 0.010, 0.05, 0.007],
+            [0.008, 0.009, 0.007, 0.07],
+        ],
+        index=tickers,
+        columns=tickers,
+    )
+    rf = 0.02
+    cap = 0.4
+
+    ms = maximum_sharpe_portfolio(mu, cov, risk_free_rate=rf, max_weight=cap)
+    on_frontier = minimum_variance_for_target_return(
+        mu,
+        cov,
+        target_return=portfolio_return(ms, mu),
+        max_weight=cap,
+    )
+    assert portfolio_volatility(on_frontier, cov) == pytest.approx(
+        portfolio_volatility(ms, cov), abs=1e-6
+    )
+
+
 def test_plot_efficient_frontier_smoke(tmp_path: Path):
     mu, cov = _sample_inputs()
-    df = build_efficient_frontier(mu, cov, risk_free_rate=0.02, n_points=8)
+    uncapped_df = build_efficient_frontier(
+        mu, cov, risk_free_rate=0.02, max_weight=1.0, n_points=8
+    )
+    capped_df = build_efficient_frontier(
+        mu, cov, risk_free_rate=0.02, max_weight=0.5, n_points=8
+    )
+    tickers = list(cov.columns)
+    portfolios = {
+        "Equal Weight": pd.Series(
+            np.full(len(tickers), 1.0 / len(tickers)), index=tickers
+        ),
+        "Min Variance": minimum_variance_portfolio(cov, max_weight=1.0),
+        "Max Sharpe": maximum_sharpe_portfolio(
+            mu, cov, risk_free_rate=0.02, max_weight=1.0
+        ),
+    }
     out_file = tmp_path / "frontier.png"
 
     saved = plot_efficient_frontier(
-        frontier_df=df,
+        frontiers={"Uncapped": uncapped_df, "Capped (0.5)": capped_df},
+        portfolios=portfolios,
         mu=mu,
         cov=cov,
-        risk_free_rate=0.02,
         output_path=out_file,
+        show_assets=True,
     )
 
     assert saved.exists()
     assert saved.stat().st_size > 0
+
+
+def test_plot_efficient_frontier_rejects_missing_columns_and_excess_items(
+    tmp_path: Path,
+):
+    mu, cov = _sample_inputs()
+    valid_df = build_efficient_frontier(
+        mu, cov, risk_free_rate=0.02, max_weight=1.0, n_points=4
+    )
+    tickers = list(cov.columns)
+    sample_w = pd.Series(
+        np.full(len(tickers), 1.0 / len(tickers)), index=tickers
+    )
+
+    bad_df = valid_df.drop(columns=["volatility"])
+    with pytest.raises(ValueError, match="volatility"):
+        plot_efficient_frontier(
+            frontiers={"Bad": bad_df},
+            portfolios={"Eq": sample_w},
+            mu=mu,
+            cov=cov,
+            output_path=tmp_path / "bad.png",
+        )
+
+    many_frontiers = {f"F{i}": valid_df for i in range(5)}
+    with pytest.raises(ValueError, match="frontiers"):
+        plot_efficient_frontier(
+            frontiers=many_frontiers,
+            portfolios={"Eq": sample_w},
+            mu=mu,
+            cov=cov,
+            output_path=tmp_path / "many_f.png",
+        )
+
+    many_portfolios = {f"P{i}": sample_w for i in range(6)}
+    with pytest.raises(ValueError, match="portfolios"):
+        plot_efficient_frontier(
+            frontiers={"Uncapped": valid_df},
+            portfolios=many_portfolios,
+            mu=mu,
+            cov=cov,
+            output_path=tmp_path / "many_p.png",
+        )
