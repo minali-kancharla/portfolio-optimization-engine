@@ -7,7 +7,7 @@ import numpy as np
 import pandas as pd
 from scipy.optimize import minimize
 
-from portfolio_engine.portfolio import validate_weights
+from portfolio_engine.portfolio import portfolio_return, validate_weights
 
 
 def _validate_covariance_dataframe(cov: pd.DataFrame) -> np.ndarray:
@@ -44,6 +44,49 @@ def _validate_mu_series(mu: pd.Series, cov: pd.DataFrame) -> np.ndarray:
     return values
 
 
+def _validate_max_weight(max_weight: float, n_assets: int) -> float:
+    if isinstance(max_weight, bool) or not isinstance(max_weight, Real):
+        raise TypeError("'max_weight' must be a number.")
+    if not np.isfinite(max_weight):
+        raise ValueError("'max_weight' must be finite.")
+    min_feasible = 1.0 / n_assets
+    if max_weight < min_feasible - 1e-12 or max_weight > 1.0 + 1e-12:
+        raise ValueError(
+            f"'max_weight' ({max_weight}) must be within "
+            f"[{min_feasible:.6g}, 1.0]."
+        )
+    return min(float(max_weight), 1.0)
+
+
+def _greedy_return_bound(
+    mu_values: np.ndarray,
+    max_weight: float,
+    descending: bool,
+) -> float:
+    order = np.argsort(mu_values)
+    if descending:
+        order = order[::-1]
+    remaining = 1.0
+    total_return = 0.0
+    for idx in order:
+        if remaining <= 0.0:
+            break
+        alloc = min(max_weight, remaining)
+        total_return += alloc * float(mu_values[idx])
+        remaining -= alloc
+    return float(total_return)
+
+
+def _max_feasible_return(mu_values: np.ndarray, max_weight: float) -> float:
+    """Compute maximum achievable long-only return for ``max_weight``."""
+    return _greedy_return_bound(mu_values, max_weight=max_weight, descending=True)
+
+
+def _min_feasible_return(mu_values: np.ndarray, max_weight: float) -> float:
+    """Compute minimum achievable long-only return for ``max_weight``."""
+    return _greedy_return_bound(mu_values, max_weight=max_weight, descending=False)
+
+
 def _clean_and_validate_weights(
     raw_weights: np.ndarray,
     tickers: list[str],
@@ -67,32 +110,7 @@ def minimum_variance_portfolio(
     cov: pd.DataFrame,
     allow_short: bool = False,
 ) -> pd.Series:
-    """
-    Find portfolio weights minimizing ``w^T @ cov @ w``.
-
-    Parameters
-    ----------
-    cov : pd.DataFrame
-        Square, finite covariance DataFrame with matching row and column labels.
-    allow_short : bool, default False
-        If False, constrain weights to ``[0.0, 1.0]``. If True, allow unbounded
-        weights subject only to ``sum(w) == 1``.
-
-    Returns
-    -------
-    pd.Series
-        Validated portfolio weights indexed by ``cov.columns``.
-
-    Raises
-    ------
-    TypeError
-        If ``cov`` is not a pandas DataFrame.
-    ValueError
-        If ``cov`` is empty, non-square, non-finite, has duplicate labels, or
-        has mismatched index and column labels.
-    RuntimeError
-        If SLSQP fails to converge or post-cleaning weights are invalid.
-    """
+    """Find portfolio weights minimizing ``w^T @ cov @ w``."""
     cov_matrix = _validate_covariance_dataframe(cov)
     tickers = list(cov.columns)
     n_assets = len(tickers)
@@ -117,6 +135,67 @@ def minimum_variance_portfolio(
     return _clean_and_validate_weights(result.x, tickers, allow_short=allow_short)
 
 
+def minimum_variance_for_target_return(
+    mu: pd.Series,
+    cov: pd.DataFrame,
+    target_return: float,
+    max_weight: float = 1.0,
+) -> pd.Series:
+    """
+    Find long-only portfolio weights minimizing ``w^T @ cov @ w`` subject to
+    ``w^T @ mu == target_return`` and ``0 <= w_i <= max_weight``.
+    """
+    cov_matrix = _validate_covariance_dataframe(cov)
+    mu_values = _validate_mu_series(mu, cov)
+    tickers = list(cov.columns)
+    n_assets = len(tickers)
+
+    cap = _validate_max_weight(max_weight, n_assets)
+
+    if isinstance(target_return, bool) or not isinstance(target_return, Real):
+        raise TypeError("'target_return' must be a number.")
+    target = float(target_return)
+    if not np.isfinite(target):
+        raise ValueError("'target_return' must be finite.")
+
+    min_ret = _min_feasible_return(mu_values, cap)
+    max_ret = _max_feasible_return(mu_values, cap)
+    if target < min_ret - 1e-9 or target > max_ret + 1e-9:
+        raise ValueError(
+            f"'target_return' ({target}) is outside feasible range "
+            f"[{min_ret:.6g}, {max_ret:.6g}]."
+        )
+
+    x0 = np.full(n_assets, 1.0 / n_assets, dtype=float)
+    bounds = [(0.0, cap)] * n_assets
+    constraints = [
+        {"type": "eq", "fun": lambda w: float(np.sum(w) - 1.0)},
+        {"type": "eq", "fun": lambda w: float(w @ mu_values - target)},
+    ]
+
+    result = minimize(
+        fun=lambda w: float(w @ cov_matrix @ w),
+        x0=x0,
+        method="SLSQP",
+        bounds=bounds,
+        constraints=constraints,
+        options={"ftol": 1e-12},
+    )
+    if not result.success:
+        raise RuntimeError(
+            f"Target-return minimum variance optimization failed: {result.message}"
+        )
+
+    cleaned = _clean_and_validate_weights(result.x, tickers, allow_short=False)
+    achieved = portfolio_return(cleaned, mu)
+    if abs(achieved - target) > 1e-8:
+        raise RuntimeError(
+            f"Achieved return ({achieved:.10g}) differs from target_return "
+            f"({target:.10g}) by more than 1e-8."
+        )
+    return cleaned
+
+
 def maximum_sharpe_portfolio(
     mu: pd.Series,
     cov: pd.DataFrame,
@@ -125,62 +204,14 @@ def maximum_sharpe_portfolio(
     max_weight: float = 1.0,
     x0: Sequence[float] | np.ndarray | None = None,
 ) -> pd.Series:
-    """
-    Find portfolio weights maximizing the Sharpe ratio over ``mu`` and ``cov``.
-
-    Parameters
-    ----------
-    mu : pd.Series
-        Expected return Series with labels matching ``cov.columns``.
-    cov : pd.DataFrame
-        Square, finite covariance DataFrame with matching row and column labels.
-    risk_free_rate : float
-        Risk-free return rate in decimal form.
-    allow_short : bool, default False
-        If False, constrain weights to ``[0.0, max_weight]``. If True, allow
-        unbounded weights subject only to ``sum(w) == 1``; ``max_weight`` is
-        ignored when ``allow_short=True``.
-    max_weight : float, default 1.0
-        Upper weight bound per asset when ``allow_short=False``; must lie in
-        ``[1 / n_assets, 1.0]``. Ignored when ``allow_short=True``.
-    x0 : Sequence[float] | np.ndarray | None, default None
-        Optional starting weight vector of length ``n_assets``. Defaults to
-        equal weights.
-
-    Returns
-    -------
-    pd.Series
-        Validated portfolio weights indexed by ``cov.columns``.
-
-    Raises
-    ------
-    TypeError
-        If ``mu`` is not a pandas Series, ``cov`` is not a pandas DataFrame,
-        or ``max_weight`` is not numeric.
-    ValueError
-        If ``mu`` or ``cov`` is invalid or misaligned, ``max_weight`` is
-        non-finite or outside ``[1 / n_assets, 1.0]`` when long-only, no
-        long-only asset exceeds ``risk_free_rate``, or ``x0`` is invalid.
-    RuntimeError
-        If SLSQP fails to converge or post-cleaning weights are invalid.
-    """
+    """Find portfolio weights maximizing the Sharpe ratio over ``mu`` and ``cov``."""
     cov_matrix = _validate_covariance_dataframe(cov)
     mu_values = _validate_mu_series(mu, cov)
     tickers = list(cov.columns)
     n_assets = len(tickers)
 
     if not allow_short:
-        if isinstance(max_weight, bool) or not isinstance(max_weight, Real):
-            raise TypeError("'max_weight' must be a number.")
-        if not np.isfinite(max_weight):
-            raise ValueError("'max_weight' must be finite.")
-        min_feasible = 1.0 / n_assets
-        if max_weight < min_feasible - 1e-12 or max_weight > 1.0 + 1e-12:
-            raise ValueError(
-                f"'max_weight' ({max_weight}) must be within "
-                f"[{min_feasible:.6g}, 1.0]."
-            )
-        effective_cap = min(float(max_weight), 1.0)
+        effective_cap = _validate_max_weight(max_weight, n_assets)
         bounds = [(0.0, effective_cap)] * n_assets
     else:
         bounds = None

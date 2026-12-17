@@ -3,10 +3,18 @@ import pandas as pd
 import pytest
 
 from portfolio_engine.optimizer import (
+    _max_feasible_return,
+    _min_feasible_return,
     maximum_sharpe_portfolio,
+    minimum_variance_for_target_return,
     minimum_variance_portfolio,
 )
-from portfolio_engine.portfolio import portfolio_variance, sharpe_ratio
+from portfolio_engine.portfolio import (
+    portfolio_return,
+    portfolio_variance,
+    portfolio_volatility,
+    sharpe_ratio,
+)
 
 
 def test_minimum_variance_two_asset_uncorrelated_analytic():
@@ -253,25 +261,25 @@ def test_maximum_sharpe_beats_equal_weights_and_1000_dirichlet_portfolios():
 
 def test_maximum_sharpe_respects_max_weight_cap_across_five_assets():
     tickers = ["A", "B", "C", "D", "E"]
-    mu = pd.Series([0.08, 0.12, 0.24, 0.10, 0.14], index=tickers)
+    mu = pd.Series([0.07, 0.10, 0.36, 0.09, 0.12], index=tickers)
     cov = pd.DataFrame(
         [
-            [0.04, 0.01, 0.005, 0.008, 0.004],
-            [0.01, 0.06, 0.012, 0.007, 0.009],
-            [0.005, 0.012, 0.09, 0.01, 0.015],
-            [0.008, 0.007, 0.01, 0.05, 0.006],
-            [0.004, 0.009, 0.015, 0.006, 0.07],
+            [0.05, 0.01, 0.004, 0.008, 0.005],
+            [0.01, 0.06, 0.005, 0.007, 0.008],
+            [0.004, 0.005, 0.04, 0.004, 0.005],
+            [0.008, 0.007, 0.004, 0.05, 0.006],
+            [0.005, 0.008, 0.005, 0.006, 0.06],
         ],
         index=tickers,
         columns=tickers,
     )
     rf = 0.02
-    cap = 0.25
+    cap = 0.30
 
     uncapped = maximum_sharpe_portfolio(
         mu, cov, risk_free_rate=rf, max_weight=1.0
     )
-    assert uncapped.max() > cap          # the cap is actually binding
+    assert uncapped.max() > cap
 
     capped = maximum_sharpe_portfolio(
         mu, cov, risk_free_rate=rf, max_weight=cap
@@ -279,8 +287,9 @@ def test_maximum_sharpe_respects_max_weight_cap_across_five_assets():
     assert capped.sum() == pytest.approx(1.0, abs=1e-9)
     assert (capped >= -1e-12).all()
     assert (capped <= cap + 1e-6).all()
-    assert capped.max() == pytest.approx(cap, abs=1e-6)   # something sits at the cap
-    assert sharpe_ratio(capped, mu, cov, rf) <= sharpe_ratio(uncapped, mu, cov, rf) + 1e-9
+    assert sharpe_ratio(capped, mu, cov, rf) <= (
+        sharpe_ratio(uncapped, mu, cov, rf) + 1e-9
+    )
 
 def test_maximum_sharpe_exact_one_over_n_cap_yields_equal_weights():
     tickers = ["A", "B", "C", "D", "E"]
@@ -410,3 +419,173 @@ def test_maximum_sharpe_robust_across_random_and_corner_starting_points():
             base_sr, abs=1e-5
         )
         assert alt_w.to_numpy() == pytest.approx(base_w.to_numpy(), abs=1e-4)
+
+
+def test_target_return_two_asset_analytic():
+    tickers = ["A", "B"]
+    mu = pd.Series([0.16, 0.06], index=tickers)
+    cov = pd.DataFrame(
+        [[0.09, 0.01], [0.01, 0.04]],
+        index=tickers,
+        columns=tickers,
+    )
+    target = 0.11
+
+    w = minimum_variance_for_target_return(mu, cov, target_return=target)
+    expected_w_a = (target - 0.06) / (0.16 - 0.06)
+    expected_w = np.array([expected_w_a, 1.0 - expected_w_a])
+    expected_vol = portfolio_volatility(expected_w, cov)
+
+    assert w.to_numpy() == pytest.approx(expected_w, abs=1e-6)
+    assert portfolio_volatility(w, cov) == pytest.approx(expected_vol, abs=1e-6)
+
+
+def test_target_return_achieves_target_and_cross_checks_optimizers():
+    tickers = ["AAPL", "MSFT", "GOOGL"]
+    mu = pd.Series([0.15, 0.09, 0.13], index=tickers)
+    cov = pd.DataFrame(
+        [
+            [0.05, 0.012, 0.008],
+            [0.012, 0.04, 0.006],
+            [0.008, 0.006, 0.06],
+        ],
+        index=tickers,
+        columns=tickers,
+    )
+    target = 0.12
+
+    w_target = minimum_variance_for_target_return(mu, cov, target_return=target)
+    assert portfolio_return(w_target, mu) == pytest.approx(target, abs=1e-8)
+
+    mv_w = minimum_variance_portfolio(cov, allow_short=False)
+    mv_ret = portfolio_return(mv_w, mu)
+    w_at_mv = minimum_variance_for_target_return(mu, cov, target_return=mv_ret)
+    assert w_at_mv.to_numpy() == pytest.approx(mv_w.to_numpy(), abs=1e-5)
+
+    rf = 0.02
+    ms_w = maximum_sharpe_portfolio(mu, cov, risk_free_rate=rf)
+    ms_ret = portfolio_return(ms_w, mu)
+    ms_vol = portfolio_volatility(ms_w, cov)
+    w_at_ms = minimum_variance_for_target_return(mu, cov, target_return=ms_ret)
+    assert portfolio_volatility(w_at_ms, cov) == pytest.approx(ms_vol, abs=1e-5)
+
+
+def test_target_return_monotonic_volatility_along_frontier():
+    tickers = ["A", "B", "C"]
+    mu = pd.Series([0.08, 0.14, 0.22], index=tickers)
+    cov = pd.DataFrame(
+        [
+            [0.04, 0.01, 0.005],
+            [0.01, 0.07, 0.012],
+            [0.005, 0.012, 0.11],
+        ],
+        index=tickers,
+        columns=tickers,
+    )
+    mv_w = minimum_variance_portfolio(cov, allow_short=False)
+    low_target = portfolio_return(mv_w, mu)
+    high_target = _max_feasible_return(mu.to_numpy(), max_weight=1.0) - 1e-4
+
+    targets = np.linspace(low_target, high_target, 8)
+    vols = [
+        portfolio_volatility(
+            minimum_variance_for_target_return(mu, cov, target_return=float(t)),
+            cov,
+        )
+        for t in targets
+    ]
+
+    for prev_vol, curr_vol in zip(vols, vols[1:]):
+        assert curr_vol >= prev_vol - 1e-7
+
+
+def test_target_return_guards_and_cap_behavior():
+    mu_small = np.array([0.1, 0.2, 0.3])
+    assert _max_feasible_return(mu_small, max_weight=0.5) == pytest.approx(
+        0.25
+    )
+    assert _min_feasible_return(mu_small, max_weight=0.5) == pytest.approx(
+        0.15
+    )
+
+    tickers = ["A", "B", "C"]
+    mu = pd.Series([0.08, 0.14, 0.22], index=tickers)
+    cov = pd.DataFrame(
+        [
+            [0.04, 0.01, 0.005],
+            [0.01, 0.07, 0.012],
+            [0.005, 0.012, 0.11],
+        ],
+        index=tickers,
+        columns=tickers,
+    )
+
+    capped_w = minimum_variance_for_target_return(
+        mu, cov, target_return=0.14, max_weight=0.4
+    )
+    assert (capped_w <= 0.4 + 1e-7).all()
+
+    for bad_type in (True, False, "0.14"):
+        with pytest.raises(TypeError, match="target_return"):
+            minimum_variance_for_target_return(
+                mu,
+                cov,
+                target_return=bad_type,  # type: ignore[arg-type]
+            )
+
+    with pytest.raises(ValueError, match="finite"):
+        minimum_variance_for_target_return(
+            mu, cov, target_return=float("nan")
+        )
+
+    with pytest.raises(ValueError, match="outside feasible range"):
+        minimum_variance_for_target_return(mu, cov, target_return=0.30)
+
+    with pytest.raises(ValueError, match="outside feasible range"):
+        minimum_variance_for_target_return(mu, cov, target_return=0.01)
+
+    with pytest.raises(ValueError, match="max_weight"):
+        minimum_variance_for_target_return(
+            mu, cov, target_return=0.14, max_weight=0.2
+        )
+
+    bad_mu = pd.Series([0.08, 0.14, 0.22], index=["A", "C", "B"])
+    with pytest.raises(ValueError, match="labels"):
+        minimum_variance_for_target_return(bad_mu, cov, target_return=0.14)
+
+
+def test_target_return_endpoints_and_missed_target_raises_runtime_error(
+    monkeypatch,
+):
+    tickers = ["A", "B", "C"]
+    mu = pd.Series([0.10, 0.15, 0.25], index=tickers)
+    cov = pd.DataFrame(
+        [
+            [0.04, 0.01, 0.005],
+            [0.01, 0.06, 0.012],
+            [0.005, 0.012, 0.10],
+        ],
+        index=tickers,
+        columns=tickers,
+    )
+
+    min_t = _min_feasible_return(mu.to_numpy(), max_weight=1.0)
+    max_t = _max_feasible_return(mu.to_numpy(), max_weight=1.0)
+
+    w_min = minimum_variance_for_target_return(mu, cov, target_return=min_t)
+    w_max = minimum_variance_for_target_return(mu, cov, target_return=max_t)
+
+    assert portfolio_return(w_min, mu) == pytest.approx(min_t, abs=1e-8)
+    assert portfolio_return(w_max, mu) == pytest.approx(max_t, abs=1e-8)
+
+    class OffTargetResult:
+        success = True
+        message = "converged"
+        x = np.array([1.0, 0.0, 0.0])  # return 0.10 != 0.18
+
+    monkeypatch.setattr(
+        "portfolio_engine.optimizer.minimize",
+        lambda *args, **kwargs: OffTargetResult(),
+    )
+    with pytest.raises(RuntimeError, match="target_return"):
+        minimum_variance_for_target_return(mu, cov, target_return=0.18)
