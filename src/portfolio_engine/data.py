@@ -9,25 +9,37 @@ def extract_close(raw: pd.DataFrame, tickers: tuple[str, ...]) -> pd.DataFrame:
     Parameters
     ----------
     raw : pd.DataFrame
-        DataFrame with a two-level column ``MultiIndex`` (e.g., field on level 0
-        such as ``"Close"`` / ``"Volume"``, and ticker on level 1).
+        DataFrame with two-level ``MultiIndex`` columns where level 0 is the
+        field name (e.g., ``"Close"``, ``"Volume"``) and level 1 is the
+        ticker symbol.
     tickers : tuple[str, ...]
-        Requested ticker symbols in desired output column order.
+        Non-empty tuple of unique ticker symbols in desired output column order.
 
     Returns
     -------
     pd.DataFrame
         DataFrame containing only the ``Close`` series for each requested ticker,
-        with column names matching ``tickers`` in order.
+        in the order given by ``tickers``.
 
     Raises
     ------
     TypeError
-        If ``raw`` is not a ``pd.DataFrame``.
+        If ``tickers`` is a ``str`` or ``raw`` is not a ``pd.DataFrame``.
     ValueError
-        If ``raw`` is empty, its columns are not a two-level ``MultiIndex``,
-        it lacks a ``"Close"`` field, or any requested ticker is missing.
+        If ``tickers`` is empty or contains duplicates, ``raw`` is empty, its
+        columns are not a two-level ``MultiIndex``, level 0 lacks a ``"Close"``
+        field, any requested ticker is missing, or any requested ticker's
+        ``Close`` column is all ``NaN``.
     """
+    if isinstance(tickers, str):
+        raise TypeError("'tickers' must be a tuple of symbols, not a single string.")
+
+    if not tickers:
+        raise ValueError("Requested 'tickers' must not be empty.")
+
+    if len(set(tickers)) != len(tickers):
+        raise ValueError("Requested 'tickers' must not contain duplicates.")
+
     if not isinstance(raw, pd.DataFrame):
         raise TypeError("Input 'raw' must be a pandas DataFrame.")
 
@@ -37,19 +49,10 @@ def extract_close(raw: pd.DataFrame, tickers: tuple[str, ...]) -> pd.DataFrame:
     if not isinstance(raw.columns, pd.MultiIndex) or raw.columns.nlevels != 2:
         raise ValueError("Input 'raw' must have two-level MultiIndex columns.")
 
-    close_level = None
-    for level in range(raw.columns.nlevels):
-        if "Close" in raw.columns.get_level_values(level):
-            close_level = level
-            break
-
-    if close_level is None:
+    if "Close" not in raw.columns.get_level_values(0):
         raise ValueError("Input 'raw' columns must include a 'Close' field.")
 
-    ticker_level = 1 - close_level
-    close_df = raw.xs("Close", axis=1, level=close_level)
-    if isinstance(close_df, pd.Series):
-        close_df = close_df.to_frame(name=raw.columns.get_level_values(ticker_level)[0])
+    close_df = raw["Close"]
 
     available_tickers = set(close_df.columns)
     missing_tickers = [ticker for ticker in tickers if ticker not in available_tickers]
@@ -58,6 +61,11 @@ def extract_close(raw: pd.DataFrame, tickers: tuple[str, ...]) -> pd.DataFrame:
             f"Requested tickers missing from 'Close' data: {', '.join(missing_tickers)}"
         )
 
-    result = close_df.loc[:, list(tickers)].copy()
-    result.columns = list(tickers)
-    return result
+    all_nan_mask = close_df[list(tickers)].isna().all()
+    all_nan_tickers = [ticker for ticker, is_all_nan in all_nan_mask.items() if is_all_nan]
+    if all_nan_tickers:
+        raise ValueError(
+            f"Requested tickers have all-NaN 'Close' data: {', '.join(all_nan_tickers)}"
+        )
+
+    return close_df.loc[:, list(tickers)].copy()
