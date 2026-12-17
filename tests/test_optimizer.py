@@ -2,9 +2,8 @@ import numpy as np
 import pandas as pd
 import pytest
 
+from portfolio_engine.constraints import max_feasible_return, min_feasible_return
 from portfolio_engine.optimizer import (
-    _max_feasible_return,
-    _min_feasible_return,
     maximum_sharpe_portfolio,
     minimum_variance_for_target_return,
     minimum_variance_portfolio,
@@ -484,7 +483,7 @@ def test_target_return_monotonic_volatility_along_frontier():
     )
     mv_w = minimum_variance_portfolio(cov, allow_short=False)
     low_target = portfolio_return(mv_w, mu)
-    high_target = _max_feasible_return(mu.to_numpy(), max_weight=1.0) - 1e-4
+    high_target = max_feasible_return(mu.to_numpy(), max_weight=1.0) - 1e-4
 
     targets = np.linspace(low_target, high_target, 8)
     vols = [
@@ -501,10 +500,10 @@ def test_target_return_monotonic_volatility_along_frontier():
 
 def test_target_return_guards_and_cap_behavior():
     mu_small = np.array([0.1, 0.2, 0.3])
-    assert _max_feasible_return(mu_small, max_weight=0.5) == pytest.approx(
+    assert max_feasible_return(mu_small, max_weight=0.5) == pytest.approx(
         0.25
     )
-    assert _min_feasible_return(mu_small, max_weight=0.5) == pytest.approx(
+    assert min_feasible_return(mu_small, max_weight=0.5) == pytest.approx(
         0.15
     )
 
@@ -569,8 +568,8 @@ def test_target_return_endpoints_and_missed_target_raises_runtime_error(
         columns=tickers,
     )
 
-    min_t = _min_feasible_return(mu.to_numpy(), max_weight=1.0)
-    max_t = _max_feasible_return(mu.to_numpy(), max_weight=1.0)
+    min_t = min_feasible_return(mu.to_numpy(), max_weight=1.0)
+    max_t = max_feasible_return(mu.to_numpy(), max_weight=1.0)
 
     w_min = minimum_variance_for_target_return(mu, cov, target_return=min_t)
     w_max = minimum_variance_for_target_return(mu, cov, target_return=max_t)
@@ -589,3 +588,57 @@ def test_target_return_endpoints_and_missed_target_raises_runtime_error(
     )
     with pytest.raises(RuntimeError, match="target_return"):
         minimum_variance_for_target_return(mu, cov, target_return=0.18)
+
+def test_minimum_variance_respects_max_weight_cap():
+    tickers = ["A", "B", "C", "D"]
+    cov = pd.DataFrame(
+        [
+            [0.03, 0.008, 0.005, 0.004],
+            [0.008, 0.07, 0.012, 0.009],
+            [0.005, 0.012, 0.09, 0.010],
+            [0.004, 0.009, 0.010, 0.08],
+        ],
+        index=tickers,
+        columns=tickers,
+    )
+    cap = 0.4
+
+    uncapped = minimum_variance_portfolio(cov, allow_short=False, max_weight=1.0)
+    assert uncapped.max() > cap
+
+    capped = minimum_variance_portfolio(cov, allow_short=False, max_weight=cap)
+    assert capped.sum() == pytest.approx(1.0, abs=1e-9)
+    assert (capped >= -1e-12).all()
+    assert (capped <= cap + 1e-6).all()
+    assert portfolio_variance(capped, cov) >= (
+        portfolio_variance(uncapped, cov) - 1e-12
+    )
+
+
+def test_minimum_variance_exact_one_over_n_cap_yields_equal_weights():
+    tickers = ["A", "B", "C", "D", "E"]
+    cov = pd.DataFrame(
+        [
+            [0.04, 0.01, 0.005, 0.008, 0.004],
+            [0.01, 0.06, 0.012, 0.007, 0.009],
+            [0.005, 0.012, 0.09, 0.01, 0.015],
+            [0.008, 0.007, 0.01, 0.05, 0.006],
+            [0.004, 0.009, 0.015, 0.006, 0.07],
+        ],
+        index=tickers,
+        columns=tickers,
+    )
+
+    w = minimum_variance_portfolio(cov, allow_short=False, max_weight=0.2)
+    assert w.to_numpy() == pytest.approx(np.full(5, 0.2), abs=1e-9)
+
+
+def test_minimum_variance_rejects_allow_short_with_non_default_max_weight():
+    cov = pd.DataFrame(
+        [[0.04, 0.01], [0.01, 0.09]],
+        index=["A", "B"],
+        columns=["A", "B"],
+    )
+
+    with pytest.raises(ValueError, match="max_weight"):
+        minimum_variance_portfolio(cov, allow_short=True, max_weight=0.6)

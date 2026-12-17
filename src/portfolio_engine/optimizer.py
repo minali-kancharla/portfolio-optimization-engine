@@ -109,14 +109,58 @@ def _clean_and_validate_weights(
 def minimum_variance_portfolio(
     cov: pd.DataFrame,
     allow_short: bool = False,
+    max_weight: float = 1.0,
 ) -> pd.Series:
-    """Find portfolio weights minimizing ``w^T @ cov @ w``."""
+    """
+    Find portfolio weights minimizing ``w^T @ cov @ w``.
+
+    Parameters
+    ----------
+    cov : pd.DataFrame
+        Square, finite covariance DataFrame with matching row and column labels.
+    allow_short : bool, default False
+        If False, constrain weights to ``[0.0, max_weight]``. If True, allow
+        unbounded weights subject only to ``sum(w) == 1``; ``max_weight`` must
+        remain at its default ``1.0`` when ``allow_short=True``.
+    max_weight : float, default 1.0
+        Upper weight bound per asset when ``allow_short=False``; must lie in
+        ``[1 / n_assets, 1.0]``.
+
+    Returns
+    -------
+    pd.Series
+        Validated portfolio weights indexed by ``cov.columns``.
+
+    Raises
+    ------
+    TypeError
+        If ``cov`` is not a pandas DataFrame or ``max_weight`` is not numeric.
+    ValueError
+        If ``cov`` is invalid or misaligned, ``max_weight`` is out of bounds or
+        non-finite, or ``allow_short=True`` is combined with ``max_weight != 1.0``.
+    RuntimeError
+        If SLSQP fails to converge or post-cleaning weights are invalid.
+    """
     cov_matrix = _validate_covariance_dataframe(cov)
     tickers = list(cov.columns)
     n_assets = len(tickers)
 
+    if isinstance(max_weight, bool) or not isinstance(max_weight, Real):
+        raise TypeError("'max_weight' must be a number.")
+    if not np.isfinite(max_weight):
+        raise ValueError("'max_weight' must be finite.")
+
+    if allow_short:
+        if not np.isclose(float(max_weight), 1.0, rtol=0.0, atol=1e-12):
+            raise ValueError(
+                "'max_weight' cannot be set other than 1.0 when allow_short=True."
+            )
+        bounds = None
+    else:
+        cap = _validate_max_weight(max_weight, n_assets)
+        bounds = [(0.0, cap)] * n_assets
+
     x0 = np.full(n_assets, 1.0 / n_assets, dtype=float)
-    bounds = None if allow_short else [(0.0, 1.0)] * n_assets
     constraints = [{"type": "eq", "fun": lambda w: float(np.sum(w) - 1.0)}]
 
     result = minimize(
@@ -133,7 +177,6 @@ def minimum_variance_portfolio(
         )
 
     return _clean_and_validate_weights(result.x, tickers, allow_short=allow_short)
-
 
 def minimum_variance_for_target_return(
     mu: pd.Series,
