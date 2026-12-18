@@ -35,7 +35,6 @@ def main() -> None:
     for line in preview_lines:
         print(line)
 
-    # Validate payload in memory before writing any files to disk
     parsed = pd.read_csv(io.BytesIO(raw_bytes), na_values=["", "."])
     if parsed.shape[1] < 2:
         raise ValueError("Downloaded DGS3MO CSV must have at least two columns.")

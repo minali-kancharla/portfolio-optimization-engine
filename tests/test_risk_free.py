@@ -34,9 +34,7 @@ def test_risk_free_as_of_prior_day_weekend_and_no_same_day(tmp_path: Path):
     )
     s = load_risk_free_series(p)
 
-    # Same-day query on Friday must NOT use 2024-01-05 (5.25%); picks 2024-01-04 (5.00%)
     assert risk_free_as_of(s, pd.Timestamp("2024-01-05")) == pytest.approx(0.0500)
-    # Weekend query on Sunday picks Friday's 2024-01-05 (5.25%)
     assert risk_free_as_of(s, pd.Timestamp("2024-01-07")) == pytest.approx(0.0525)
 
 
