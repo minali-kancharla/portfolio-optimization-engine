@@ -152,3 +152,94 @@ def test_stale_rf_series_raises():
 
     with pytest.raises(ValueError, match="exceeding max_staleness_days"):
         run_walk_forward_backtest(df_rets, lookback=10, risk_free_rate=stale_rf, trading_days=252)
+
+
+def test_step_c_gap_in_middle_walk_forward():
+    import numpy as np
+    from portfolio_engine.backtest import run_walk_forward_backtest
+
+    idx = pd.bdate_range("2024-01-02", periods=45)
+    rng = np.random.default_rng(11)
+    rets = pd.DataFrame(
+        rng.normal(0.001, 0.008, size=(len(idx), 3)),
+        index=idx,
+        columns=["A", "B", "C"],
+    )
+    rf_idx = pd.bdate_range("2024-01-01", periods=46)
+    rf = pd.Series(np.full(len(rf_idx), 0.04), index=rf_idx, name="rf")
+    mid_drop = idx[25]
+    rf_gapped = rf.drop(mid_drop)
+
+    res = run_walk_forward_backtest(rets, lookback=10, risk_free_rate=rf_gapped, trading_days=252)
+    assert mid_drop in res["daily_returns"].index
+    assert np.isfinite(res["summary"]["sharpe_ratio"]).all()
+
+
+def test_step_c_gap_at_end_carries_last_rate():
+    import numpy as np
+    from portfolio_engine.backtest import run_walk_forward_backtest
+
+    idx = pd.bdate_range("2024-01-02", periods=40)
+    rng = np.random.default_rng(12)
+    rets = pd.DataFrame(
+        rng.normal(0.001, 0.008, size=(len(idx), 3)),
+        index=idx,
+        columns=["A", "B", "C"],
+    )
+    rf_idx = pd.bdate_range("2024-01-01", periods=39)
+    rf = pd.Series(np.full(len(rf_idx), 0.045), index=rf_idx, name="rf")
+
+    res = run_walk_forward_backtest(rets, lookback=10, risk_free_rate=rf, trading_days=252)
+    assert res["daily_returns"].index[-1] > rf.index[-1]
+    assert np.isfinite(res["summary"]["sharpe_ratio"]).all()
+
+
+def test_step_c_lag_is_real_on_rate_jump():
+    import numpy as np
+    from portfolio_engine.metrics import summarize_period_returns
+    from portfolio_engine.risk_free import risk_free_for_dates
+
+    d_prev = pd.Timestamp("2024-01-03")
+    d_jump = pd.Timestamp("2024-01-04")
+    d_next = pd.Timestamp("2024-01-05")
+    ret_idx = pd.DatetimeIndex([d_prev, d_jump, d_next])
+    rets = pd.Series([0.01, -0.005, 0.015], index=ret_idx)
+
+    # Rate jumps from 2% to 6% on d_jump; strictly prior lookup keeps d_jump at 2%
+    rf_raw = pd.Series(
+        [0.02, 0.02, 0.06],
+        index=pd.DatetimeIndex([pd.Timestamp("2024-01-02"), d_prev, d_jump]),
+        name="rf",
+    )
+    rf_aligned = risk_free_for_dates(rf_raw, ret_idx)
+    assert float(rf_aligned.loc[d_jump]) == pytest.approx(0.02)
+
+    out_lagged = summarize_period_returns(rets, risk_free_rate=rf_aligned, trading_days=252)
+    expected_excess = rets.to_numpy() - (np.array([0.02, 0.02, 0.06]) / 252.0)
+    expected_sharpe = (np.mean(expected_excess) / np.std(expected_excess, ddof=1)) * np.sqrt(252)
+    assert out_lagged["sharpe_ratio"] == pytest.approx(expected_sharpe)
+
+    # Same-day 6% on d_jump would lower Sharpe relative to using the lagged 2% rate
+    rf_same_day = pd.Series([0.02, 0.06, 0.06], index=ret_idx, name="rf")
+    out_same_day = summarize_period_returns(rets, risk_free_rate=rf_same_day, trading_days=252)
+    assert out_lagged["sharpe_ratio"] > out_same_day["sharpe_ratio"]
+
+
+def test_step_c_too_stale_gap_raises():
+    import numpy as np
+    from portfolio_engine.backtest import run_walk_forward_backtest
+
+    idx = pd.bdate_range("2024-01-02", periods=35)
+    df_rets = pd.DataFrame(
+        np.full((len(idx), 3), 0.001),
+        index=idx,
+        columns=["A", "B", "C"],
+    )
+    stale_rf = pd.Series(
+        [0.04],
+        index=pd.DatetimeIndex([pd.Timestamp("2024-01-01")]),
+        name="rf",
+    )
+
+    with pytest.raises(ValueError, match="exceeding max_staleness_days"):
+        run_walk_forward_backtest(df_rets, lookback=10, risk_free_rate=stale_rf, trading_days=252)

@@ -331,8 +331,13 @@ def run_train_test_backtest(
         oos_daily_returns[strategy_name] = daily_port_ret
         end_weights_map[strategy_name] = drifted_end_w
 
+        rf_for_metrics = (
+            risk_free_for_dates(rf, daily_returns_df.index)
+            if isinstance(rf, pd.Series) and len(daily_returns_df) > 0
+            else (0.0 if isinstance(rf, pd.Series) else rf)
+        )
         metrics = summarize_period_returns(
-            daily_port_ret, risk_free_rate=rf, trading_days=td
+            daily_port_ret, risk_free_rate=rf_for_metrics, trading_days=td
         )
         summary_rows.append(
             {
@@ -446,9 +451,14 @@ def run_walk_forward_backtest(
 
     summary_rows: list[dict[str, object]] = []
     for strategy_name in STRATEGY_NAMES:
+        rf_for_metrics = (
+            risk_free_for_dates(rf, daily_returns_df.index)
+            if isinstance(rf, pd.Series) and len(daily_returns_df) > 0
+            else (0.0 if isinstance(rf, pd.Series) else rf)
+        )
         metrics = summarize_period_returns(
             daily_returns_df[strategy_name],
-            risk_free_rate=rf,
+            risk_free_rate=rf_for_metrics,
             trading_days=td,
         )
         strat_hist = weights_history_df[

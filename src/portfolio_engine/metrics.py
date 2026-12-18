@@ -9,16 +9,14 @@ import pandas as pd
 def compute_max_drawdown(returns: pd.Series | np.ndarray | list[float]) -> float:
     """Compute peak-to-trough maximum drawdown (<= 0.0) on wealth anchored at 1.0."""
     s = returns if isinstance(returns, pd.Series) else pd.Series(returns)
-    clean = pd.to_numeric(s, errors="raise").dropna()
-    if clean.empty:
-        raise ValueError("'returns' must be non-empty and contain at least one finite observation.")
-    arr = clean.to_numpy(dtype=float)
-    if not np.all(np.isfinite(arr)):
-        raise ValueError("'returns' must contain only finite values.")
-    if np.any(arr <= -1.0):
+    numeric = pd.to_numeric(s, errors="raise")
+    raw_arr = numeric.to_numpy(dtype=float)
+    if raw_arr.size == 0 or not np.all(np.isfinite(raw_arr)):
+        raise ValueError("'returns' must be non-empty and contain only finite values.")
+    if np.any(raw_arr <= -1.0):
         raise ValueError("'returns' cannot be <= -1.0.")
 
-    wealth = np.concatenate(([1.0], np.cumprod(1.0 + arr)))
+    wealth = np.concatenate(([1.0], np.cumprod(1.0 + raw_arr)))
     running_peak = np.maximum.accumulate(wealth)
     drawdowns = (wealth - running_peak) / running_peak
     return float(np.min(drawdowns))
@@ -45,25 +43,27 @@ def summarize_period_returns(
     if tdays <= 0:
         raise ValueError("'trading_days' must be positive.")
 
-    clean = pd.to_numeric(period_returns, errors="raise").dropna()
-    if clean.empty:
+    numeric = pd.to_numeric(period_returns, errors="raise")
+    raw_arr = numeric.to_numpy(dtype=float)
+    if raw_arr.size == 0:
         raise ValueError("'period_returns' must be non-empty.")
-    arr = clean.to_numpy(dtype=float)
-    if not np.all(np.isfinite(arr)):
+    if not np.all(np.isfinite(raw_arr)):
         raise ValueError("'period_returns' must contain only finite values.")
-    if np.any(arr <= -1.0):
+    if np.any(raw_arr <= -1.0):
         raise ValueError("'period_returns' cannot be <= -1.0.")
 
-    n_days = len(arr)
-    wealth = np.cumprod(1.0 + arr)
+    n_days = len(raw_arr)
+    wealth = np.cumprod(1.0 + raw_arr)
     total_return = float(wealth[-1] - 1.0)
     cagr = float(wealth[-1] ** (tdays / n_days) - 1.0)
-    arithmetic_annual_return = float(np.mean(arr) * tdays)
-    annualized_volatility = float(np.std(arr, ddof=1) * np.sqrt(tdays)) if n_days > 1 else 0.0
-    mdd = compute_max_drawdown(clean)
+    arithmetic_annual_return = float(np.mean(raw_arr) * tdays)
+    annualized_volatility = (
+        float(np.std(raw_arr, ddof=1) * np.sqrt(tdays)) if n_days > 1 else 0.0
+    )
+    mdd = compute_max_drawdown(numeric)
 
     if isinstance(risk_free_rate, pd.Series):
-        aligned_rf = risk_free_rate.reindex(clean.index)
+        aligned_rf = risk_free_rate.reindex(numeric.index)
         if aligned_rf.isna().any():
             raise ValueError(
                 "'risk_free_rate' Series must cover all return dates without missing values."
@@ -74,7 +74,7 @@ def summarize_period_returns(
         if n_days < 2:
             sharpe = float("nan")
         else:
-            excess_daily = arr - (rf_arr / tdays)
+            excess_daily = raw_arr - (rf_arr / tdays)
             excess_std = float(np.std(excess_daily, ddof=1))
             sharpe = (
                 float("nan")
