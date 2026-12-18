@@ -1,10 +1,11 @@
+from pathlib import Path
 """Run walk-forward backtests across lookbacks, common window, bootstrap, and export."""
 
 import numpy as np
 import pandas as pd
 
 from portfolio_engine.backtest import STRATEGY_NAMES, run_walk_forward_backtest
-from portfolio_engine.config import Config
+from portfolio_engine.config import Config, result_csv_path
 from portfolio_engine.data import load_prices
 from portfolio_engine.metrics import summarize_period_returns
 from portfolio_engine.returns import simple_returns
@@ -174,3 +175,23 @@ def main() -> None:
 
 if __name__ == "__main__":
     main()
+
+
+# Save lookback=504 CSV artifacts via shared helper
+from portfolio_engine.config import Config as _Config
+from portfolio_engine.data import load_prices as _load_prices
+from portfolio_engine.returns import simple_returns as _simple_returns
+from portfolio_engine.risk_free import load_risk_free_series as _load_rf
+from portfolio_engine.backtest import run_walk_forward_backtest as _run_wf
+
+_cfg = _Config()
+_prices = _load_prices(_cfg.data_dir / "prices.csv")
+_returns = _simple_returns(_prices)
+_rf = _load_rf(_cfg.data_dir / "rf_dgs3mo.csv", expected_column="DGS3MO")
+_wf504 = _run_wf(_returns, lookback=504, risk_free_rate=_rf, trading_days=_cfg.trading_days)
+_res_dir = Path(getattr(_cfg, "results_dir", Path(__file__).resolve().parents[1] / "results"))
+_res_dir.mkdir(parents=True, exist_ok=True)
+_wf504["daily_returns"].to_csv(result_csv_path(_res_dir, "daily_returns", 504))
+_wf504["summary"].to_csv(result_csv_path(_res_dir, "summary", 504))
+if "weights" in _wf504 and _wf504["weights"] is not None:
+    _wf504["weights"].to_csv(result_csv_path(_res_dir, "weights_history", 504))

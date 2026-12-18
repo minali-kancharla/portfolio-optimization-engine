@@ -33,3 +33,29 @@ class Config:
             raise ValueError(
                 "risk_free_rate must be a decimal such as 0.0439, not 4.39"
             )
+
+LB504_DAILY_RETURNS_FILENAME = "lb504_daily_returns.csv"
+LB504_SUMMARY_FILENAME = "lb504_summary.csv"
+LB504_WEIGHTS_HISTORY_FILENAME = "lb504_weights_history.csv"
+
+
+def get_results_dir() -> Path:
+    cfg = Config()
+    res_dir = getattr(cfg, "results_dir", None)
+    if res_dir is not None:
+        return Path(res_dir)
+    return Path(__file__).resolve().parents[2] / "results"
+
+
+_RESULT_KINDS = frozenset({"daily_returns", "summary", "weights_history"})
+
+
+def result_csv_path(results_dir: Path, kind: str, lookback: int) -> Path:
+    """Return the canonical CSV path for a backtest result artifact."""
+    if kind not in _RESULT_KINDS:
+        raise ValueError(
+            f"Unsupported result kind {kind!r}; expected one of {sorted(_RESULT_KINDS)}."
+        )
+    if isinstance(lookback, bool) or not isinstance(lookback, int) or lookback <= 0:
+        raise ValueError("lookback must be a positive integer.")
+    return Path(results_dir) / f"lb{lookback}_{kind}.csv"

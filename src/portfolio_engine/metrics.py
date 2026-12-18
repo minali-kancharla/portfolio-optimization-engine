@@ -102,3 +102,51 @@ def summarize_period_returns(
         "cumulative_return": total_return,
         "max_drawdown": mdd,
     }
+
+
+def compute_wealth_index(returns: pd.DataFrame) -> pd.DataFrame:
+    """Compute cumulative wealth curves from daily simple returns.
+
+    Wealth is anchored at ``1.0`` on the day before the first return, followed
+    by compounding ``(1.0 + returns).cumprod()`` across each return date.
+
+    Args:
+        returns: DataFrame of daily simple returns indexed by a strictly
+            increasing ``pd.DatetimeIndex``, with one column per strategy.
+
+    Returns:
+        DataFrame with the same columns as ``returns`` and a ``DatetimeIndex``
+        starting with ``returns.index[0] - pd.Timedelta(days=1)`` set to
+        ``1.0``, followed by ``returns.index`` values.
+
+    Raises:
+        TypeError: If ``returns`` is not a ``pandas.DataFrame``.
+        ValueError: If ``returns`` is empty, its index is not a
+            ``pd.DatetimeIndex`` or is not strictly increasing (including
+            duplicate timestamps), any value is NaN or non-finite, or any
+            return is less than or equal to ``-1.0``.
+    """
+    if not isinstance(returns, pd.DataFrame):
+        raise TypeError("'returns' must be a pandas DataFrame.")
+    if returns.empty:
+        raise ValueError("'returns' must be non-empty.")
+    if not isinstance(returns.index, pd.DatetimeIndex):
+        raise ValueError("'returns.index' must be a pandas DatetimeIndex.")
+    if not returns.index.is_monotonic_increasing or returns.index.has_duplicates:
+        raise ValueError("'returns.index' must be strictly increasing.")
+
+    arr = returns.to_numpy(dtype=float)
+    if not np.all(np.isfinite(arr)):
+        raise ValueError("'returns' must contain only finite values.")
+    if np.any(arr <= -1.0):
+        raise ValueError("'returns' cannot contain values <= -1.0.")
+
+    compounded = 1.0 + arr
+    wealth_body = np.cumprod(compounded, axis=0)
+    anchor_row = np.ones((1, arr.shape[1]), dtype=float)
+    wealth_arr = np.vstack([anchor_row, wealth_body])
+
+    anchor_date = returns.index[0] - pd.Timedelta(days=1)
+    wealth_index = pd.DatetimeIndex([anchor_date]).append(returns.index)
+
+    return pd.DataFrame(wealth_arr, index=wealth_index, columns=returns.columns)

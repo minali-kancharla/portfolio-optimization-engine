@@ -3,6 +3,7 @@
 from pathlib import Path
 
 import matplotlib.pyplot as plt
+from portfolio_engine.metrics import compute_wealth_index
 import numpy as np
 import pandas as pd
 
@@ -133,3 +134,65 @@ def plot_efficient_frontier(
     fig.savefig(out, dpi=150)
     plt.close(fig)
     return out
+
+def plot_wealth_curves(
+    returns: pd.DataFrame,
+    output_path: str | Path,
+    *,
+    log_scale: bool = False,
+) -> Path:
+    """Plot cumulative wealth curves for one or more return series and save to disk.
+
+    Wealth is anchored at ``1.0`` on the day before the first return. Does not
+    read files. Closes the figure after saving.
+
+    Args:
+        returns: DataFrame of daily simple returns indexed by a strictly
+            increasing ``DatetimeIndex``, with one column per strategy.
+        output_path: Destination file path for the saved figure.
+        log_scale: If ``True``, set the y-axis scale to ``"log"``.
+
+    Returns:
+        ``Path`` to the saved figure.
+
+    Raises:
+        TypeError: If ``returns`` is not a ``pandas.DataFrame``.
+        ValueError: If ``returns`` is empty, has a non-DatetimeIndex or
+            non-strictly-increasing index, contains NaN or non-finite values,
+            or contains any return less than or equal to ``-1.0``.
+    """
+    wealth = compute_wealth_index(returns)
+
+    out_path = Path(output_path)
+    out_path.parent.mkdir(parents=True, exist_ok=True)
+
+    fig, ax = plt.subplots(figsize=(10, 5))
+    ax.axhline(1.0, color="0.7", linestyle=":", linewidth=0.8, label="_nolegend_")
+
+    for col in wealth.columns:
+        if col == "equal_weight":
+            ax.plot(
+                wealth.index,
+                wealth[col],
+                label=str(col),
+                linestyle="--",
+                color="gray",
+                linewidth=1.8,
+            )
+        else:
+            ax.plot(wealth.index, wealth[col], label=str(col), linewidth=1.8)
+
+    if log_scale:
+        ax.set_yscale("log")
+
+    ax.set_xlabel("Date")
+    ax.set_ylabel("Wealth of $1 invested")
+    ax.grid(True, which="major", alpha=0.3)
+    ax.legend()
+
+    fig.tight_layout()
+    try:
+        fig.savefig(out_path, dpi=150)
+    finally:
+        plt.close(fig)
+    return out_path
