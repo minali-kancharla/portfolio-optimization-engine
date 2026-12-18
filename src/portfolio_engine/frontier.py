@@ -6,12 +6,7 @@ import numpy as np
 import pandas as pd
 
 from portfolio_engine.constraints import max_feasible_return
-
 from portfolio_engine.optimizer import (
-    max_feasible_return,
-    _validate_covariance_dataframe,
-    _validate_max_weight,
-    _validate_mu_series,
     minimum_variance_for_target_return,
     minimum_variance_portfolio,
 )
@@ -20,7 +15,11 @@ from portfolio_engine.portfolio import (
     portfolio_volatility,
     sharpe_ratio,
 )
-
+from portfolio_engine.validation import (
+    validate_covariance_dataframe,
+    validate_max_weight,
+    validate_mu_series,
+)
 
 def build_efficient_frontier(
     mu: pd.Series,
@@ -64,8 +63,8 @@ def build_efficient_frontier(
     RuntimeError
         If the underlying optimizer fails to converge or achieve a target return.
     """
-    _validate_covariance_dataframe(cov)
-    mu_values = _validate_mu_series(mu, cov)
+    validate_covariance_dataframe(cov)
+    mu_values = validate_mu_series(mu, cov)
     tickers = list(cov.columns)
     n_assets = len(tickers)
 
@@ -74,11 +73,11 @@ def build_efficient_frontier(
     if n_points < 2:
         raise ValueError("'n_points' must be at least 2.")
 
-    cap = _validate_max_weight(max_weight, n_assets)
+    cap = validate_max_weight(max_weight, n_assets)
 
     mv_weights = minimum_variance_portfolio(cov, max_weight=cap)
     min_target = portfolio_return(mv_weights, mu)
-    max_target = _max_feasible_return(mu_values, cap)
+    max_target = max_feasible_return(mu_values, cap)
 
     if max_target <= min_target + 1e-12:
         raise ValueError(

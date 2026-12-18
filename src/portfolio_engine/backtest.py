@@ -10,6 +10,7 @@ from portfolio_engine.estimators import (
     annualized_mean_returns,
 )
 from portfolio_engine.metrics import summarize_period_returns
+from portfolio_engine.risk_free import risk_free_as_of, risk_free_for_dates
 from portfolio_engine.optimizer import (
     NoTangencyPortfolioError,
     maximum_sharpe_portfolio,
@@ -64,14 +65,26 @@ def _validate_lookback(lookback: int, n_assets: int) -> int:
 
 
 def _validate_backtest_params(
-    risk_free_rate: float,
+    risk_free_rate: float | pd.Series,
     trading_days: int,
-) -> tuple[float, int]:
-    if isinstance(risk_free_rate, bool) or not isinstance(risk_free_rate, Real):
-        raise TypeError("'risk_free_rate' must be a number.")
-    rf = float(risk_free_rate)
-    if not np.isfinite(rf):
-        raise ValueError("'risk_free_rate' must be finite.")
+) -> tuple[float | pd.Series, int]:
+    if isinstance(risk_free_rate, pd.Series):
+        if not isinstance(risk_free_rate.index, pd.DatetimeIndex):
+            raise TypeError("'risk_free_rate' Series must have a DatetimeIndex.")
+        if risk_free_rate.index.tz is not None:
+            raise ValueError("'risk_free_rate' Series index must be timezone-naive.")
+        if not risk_free_rate.index.is_unique:
+            raise ValueError("'risk_free_rate' Series index must be unique.")
+        if not risk_free_rate.index.is_monotonic_increasing:
+            raise ValueError("'risk_free_rate' Series index must be sorted ascending.")
+        rf_out: float | pd.Series = risk_free_rate
+    else:
+        if isinstance(risk_free_rate, bool) or not isinstance(risk_free_rate, Real):
+            raise TypeError("'risk_free_rate' must be a number or pandas Series.")
+        rf_val = float(risk_free_rate)
+        if not np.isfinite(rf_val):
+            raise ValueError("'risk_free_rate' must be finite.")
+        rf_out = rf_val
 
     if isinstance(trading_days, bool) or not isinstance(trading_days, Integral):
         raise TypeError("'trading_days' must be an integer.")
@@ -79,7 +92,7 @@ def _validate_backtest_params(
     if td <= 0:
         raise ValueError("'trading_days' must be positive.")
 
-    return rf, td
+    return rf_out, td
 
 
 def month_end_dates(index: pd.DatetimeIndex) -> list[pd.Timestamp]:
@@ -344,7 +357,7 @@ def run_train_test_backtest(
 def run_walk_forward_backtest(
     returns: pd.DataFrame,
     lookback: int,
-    risk_free_rate: float = 0.0,
+    risk_free_rate: float | pd.Series = 0.0,
     trading_days: int = 252,
 ) -> dict[str, object]:
     """
