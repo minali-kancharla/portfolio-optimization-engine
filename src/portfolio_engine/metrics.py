@@ -150,3 +150,19 @@ def compute_wealth_index(returns: pd.DataFrame) -> pd.DataFrame:
     wealth_index = pd.DatetimeIndex([anchor_date]).append(returns.index)
 
     return pd.DataFrame(wealth_arr, index=wealth_index, columns=returns.columns)
+
+
+def compute_drawdown_series(returns: pd.DataFrame) -> pd.DataFrame:
+    """Compute drawdown from the running peak for each column of daily returns.
+
+    Drawdown is ``wealth / running_peak - 1`` (a fraction, ``<= 0``), where
+    wealth comes from :func:`compute_wealth_index` and is anchored at ``1.0``.
+    The result has the same index as :func:`compute_wealth_index` (including
+    the anchor row, whose drawdown is ``0.0``). Its column-wise minimum equals
+    :func:`compute_max_drawdown`.
+
+    Raises:
+        Same errors as :func:`compute_wealth_index`.
+    """
+    wealth = compute_wealth_index(returns)
+    return wealth / wealth.cummax() - 1.0

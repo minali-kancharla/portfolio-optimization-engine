@@ -19,6 +19,11 @@ dependencies = [
 dev = [
     "pytest>=8.0",
 ]
+notebook = [
+    "nbformat>=5.9",
+    "nbconvert>=7.0",
+    "ipykernel>=6.25",
+]
 
 [tool.setuptools.packages.find]
 where = ["src"]

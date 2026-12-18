@@ -1,83 +1,51 @@
-from pathlib import Path
-"""Run walk-forward backtests across lookbacks, common window, bootstrap, and export."""
+"""Run the walk-forward backtest for every configured lookback and save the results.
 
-import numpy as np
+Writes, for each lookback N in Config.lookbacks:
+    results/lbN_daily_returns.csv, lbN_summary.csv, lbN_weights_history.csv
+and, for the primary lookback only:
+    results/lbN_bootstrap.csv, lbN_bootstrap_sensitivity.csv
+plus results/common_window_summary.csv comparing all lookbacks on shared dates.
+"""
+
 import pandas as pd
 
 from portfolio_engine.backtest import STRATEGY_NAMES, run_walk_forward_backtest
-from portfolio_engine.config import Config, result_csv_path
+from portfolio_engine.config import Config
 from portfolio_engine.data import load_prices
-from portfolio_engine.metrics import summarize_period_returns
+from portfolio_engine.reporting import (
+    bootstrap_block_size_sensitivity,
+    bootstrap_sharpe_diff_table,
+    common_window_summary,
+)
+from portfolio_engine.results_io import common_window_csv_path, result_csv_path
 from portfolio_engine.returns import simple_returns
-from portfolio_engine.risk_free import load_risk_free_series, risk_free_for_dates
+from portfolio_engine.risk_free import load_risk_free_series
 
-LOOKBACKS = (252, 504, 756)
-PRIMARY_LOOKBACK = 504
-BLOCK_SIZE = 21
-N_BOOTSTRAP = 2000
-
-
-def _annualized_sharpe(
-    daily_ret: np.ndarray,
-    rf_daily: np.ndarray,
-    trading_days: int,
-) -> float:
-    if daily_ret.size < 2:
-        return float("nan")
-    excess = daily_ret - rf_daily
-    sd = float(np.std(excess, ddof=1))
-    if sd <= 0.0:
-        return float("nan")
-    return float((np.mean(excess) / sd) * np.sqrt(trading_days))
+SUMMARY_COLUMNS = [
+    "cagr",
+    "annualized_volatility",
+    "sharpe_ratio",
+    "max_drawdown",
+    "avg_turnover",
+    "fallback_count",
+]
 
 
-def block_bootstrap_sharpe_diff_vs_equal_weight(
-    daily_returns: pd.DataFrame,
-    rf_series: pd.Series,
-    trading_days: int,
-    block_size: int = BLOCK_SIZE,
-    n_boot: int = N_BOOTSTRAP,
-    seed: int = 42,
-) -> pd.DataFrame:
-    """Block-bootstrap 5th-95th percentile CI of Sharpe(strategy) - Sharpe(equal_weight)."""
-    rng = np.random.default_rng(seed)
-    n = len(daily_returns)
-    n_blocks = max(1, int(np.ceil(n / block_size)))
-    starts = np.arange(max(1, n - block_size + 1))
+def _print_lookback_report(lookback: int, wf: dict[str, object]) -> None:
+    hist = wf["weights_history"]
+    reb_dates = sorted(hist["rebalance_date"].unique())
+    weight_cols = [c for c in hist.columns if c.startswith("weight_")]
+    avg_weights = hist.groupby("strategy")[weight_cols].mean().reindex(STRATEGY_NAMES)
 
-    rf_daily = (
-        risk_free_for_dates(rf_series, daily_returns.index).to_numpy(dtype=float)
-        / trading_days
+    print(f"\n==================== LOOKBACK = {lookback} ====================")
+    print(
+        f"Rebalances: {len(reb_dates)} | First: {pd.Timestamp(reb_dates[0]).date()} "
+        f"| Last: {pd.Timestamp(reb_dates[-1]).date()}"
     )
-    eq_arr = daily_returns["equal_weight"].to_numpy(dtype=float)
-    rows: list[dict[str, float | str]] = []
-
-    for strat in STRATEGY_NAMES:
-        s_arr = daily_returns[strat].to_numpy(dtype=float)
-        obs_diff = _annualized_sharpe(s_arr, rf_daily, trading_days) - (
-            _annualized_sharpe(eq_arr, rf_daily, trading_days)
-        )
-        diffs = np.empty(n_boot, dtype=float)
-        for b in range(n_boot):
-            idx_list = []
-            for _ in range(n_blocks):
-                st = int(rng.choice(starts))
-                idx_list.extend(range(st, min(st + block_size, n)))
-            sel = np.asarray(idx_list[:n], dtype=int)
-            diffs[b] = _annualized_sharpe(
-                s_arr[sel], rf_daily[sel], trading_days
-            ) - _annualized_sharpe(eq_arr[sel], rf_daily[sel], trading_days)
-
-        rows.append(
-            {
-                "strategy": strat,
-                "sharpe_diff_obs": obs_diff,
-                "ci_5th": float(np.nanpercentile(diffs, 5)),
-                "ci_95th": float(np.nanpercentile(diffs, 95)),
-            }
-        )
-
-    return pd.DataFrame(rows).set_index("strategy")
+    print("\n--- Summary Table ---")
+    print(wf["summary"][SUMMARY_COLUMNS].to_string())
+    print("\n--- Average Weights per Strategy ---")
+    print(avg_weights.to_string())
 
 
 def main() -> None:
@@ -89,109 +57,61 @@ def main() -> None:
         expected_column="DGS3MO",
     )
 
-    results_dir = cfg.results_dir
-    results_dir.mkdir(parents=True, exist_ok=True)
+    cfg.results_dir.mkdir(parents=True, exist_ok=True)
 
-    summary_cols = [
-        "cagr",
-        "annualized_volatility",
-        "sharpe_ratio",
-        "max_drawdown",
-        "avg_turnover",
-        "fallback_count",
-    ]
-
-    wf_by_lookback: dict[int, dict[str, object]] = {}
-
-    for lb in LOOKBACKS:
+    daily_by_lookback: dict[int, pd.DataFrame] = {}
+    for lookback in cfg.lookbacks:
         wf = run_walk_forward_backtest(
             returns=returns,
-            lookback=lb,
+            lookback=lookback,
             risk_free_rate=rf_series,
             trading_days=cfg.trading_days,
         )
-        wf_by_lookback[lb] = wf
+        daily_by_lookback[lookback] = wf["daily_returns"]
+        _print_lookback_report(lookback, wf)
 
-        hist = wf["weights_history"]
-        reb_dates = sorted(hist["rebalance_date"].unique())
-        w_cols = [c for c in hist.columns if c.startswith("weight_")]
-        avg_w = hist.groupby("strategy")[w_cols].mean().reindex(STRATEGY_NAMES)
-        fb_by_strat = (
-            hist.groupby("strategy")["fallback_used"]
-            .sum()
-            .reindex(STRATEGY_NAMES)
+        wf["daily_returns"].to_csv(result_csv_path(cfg.results_dir, "daily_returns", lookback))
+        wf["summary"].to_csv(result_csv_path(cfg.results_dir, "summary", lookback))
+        wf["weights_history"].to_csv(
+            result_csv_path(cfg.results_dir, "weights_history", lookback), index=False
         )
 
-        print(f"\n==================== LOOKBACK = {lb} ====================")
-        print(
-            f"Rebalances: {len(reb_dates)} | First: {reb_dates[0]} | Last: {reb_dates[-1]}"
-        )
-        print("\n--- Summary Table ---")
-        print(wf["summary"][summary_cols].to_string())
-        print("\n--- Fallback Count per Strategy ---")
-        print(fb_by_strat.to_string())
-        print("\n--- Average Weights per Strategy ---")
-        print(avg_w.to_string())
-
-        if lb == PRIMARY_LOOKBACK:
-            wf["summary"].to_csv(results_dir / "summary.csv")
-            hist.to_csv(results_dir / "weights_history.csv", index=False)
-            wf["daily_returns"].to_csv(results_dir / "daily_returns.csv")
-
-    common_start = wf_by_lookback[max(LOOKBACKS)]["daily_returns"].index.min()
+    common = common_window_summary(daily_by_lookback, rf_series, cfg.trading_days)
+    common_start = max(df.index.min() for df in daily_by_lookback.values())
     print(f"\n==================== COMMON WINDOW (from {common_start.date()}) ====================")
-    common_rows: list[dict[str, object]] = []
-    for lb in LOOKBACKS:
-        daily_df = wf_by_lookback[lb]["daily_returns"]
-        sub_idx = daily_df.loc[common_start:].index
-        rf_sub = risk_free_for_dates(rf_series, sub_idx)
-        for strat in STRATEGY_NAMES:
-            sub = daily_df.loc[common_start:, strat]
-            m = summarize_period_returns(
-                sub,
-                risk_free_rate=rf_sub,
-                trading_days=cfg.trading_days,
-            )
-            common_rows.append({"lookback": lb, "strategy": strat, **m})
-
-    common_df = pd.DataFrame(common_rows).set_index(["lookback", "strategy"])
     print(
-        common_df[
-            ["cagr", "annualized_volatility", "sharpe_ratio", "max_drawdown"]
-        ].to_string()
+        common[["cagr", "annualized_volatility", "sharpe_ratio", "max_drawdown"]].to_string()
     )
+    common.to_csv(common_window_csv_path(cfg.results_dir))
 
-    ci_504 = block_bootstrap_sharpe_diff_vs_equal_weight(
-        daily_returns=wf_by_lookback[PRIMARY_LOOKBACK]["daily_returns"],
-        rf_series=rf_series,
+    primary = cfg.primary_lookback
+    primary_daily = daily_by_lookback[primary]
+    boot_kwargs = dict(
         trading_days=cfg.trading_days,
+        n_boot=cfg.bootstrap_replicates,
+        seed=cfg.bootstrap_seed,
+    )
+
+    boot = bootstrap_sharpe_diff_table(
+        primary_daily, rf_series, block_size=cfg.bootstrap_block_size, **boot_kwargs
     )
     print(
-        f"\n--- Block Bootstrap Sharpe Diff vs equal_weight (lookback={PRIMARY_LOOKBACK}, block={BLOCK_SIZE}d) ---"
+        f"\n--- Paired block bootstrap, Sharpe minus equal_weight "
+        f"(lookback={primary}, block={cfg.bootstrap_block_size}d, "
+        f"n_boot={cfg.bootstrap_replicates}, seed={cfg.bootstrap_seed}; 90% interval) ---"
     )
-    print(ci_504.to_string())
-    print(f"\nSaved lookback={PRIMARY_LOOKBACK} CSVs to {results_dir.resolve()}")
+    print(boot.to_string())
+    boot.to_csv(result_csv_path(cfg.results_dir, "bootstrap", primary))
+
+    sensitivity = bootstrap_block_size_sensitivity(
+        primary_daily, rf_series, cfg.bootstrap_block_sizes, **boot_kwargs
+    )
+    print(f"\n--- Block-size sensitivity (lookback={primary}) ---")
+    print(sensitivity.to_string())
+    sensitivity.to_csv(result_csv_path(cfg.results_dir, "bootstrap_sensitivity", primary))
+
+    print(f"\nSaved results to {cfg.results_dir.resolve()}")
 
 
 if __name__ == "__main__":
     main()
-
-
-# Save lookback=504 CSV artifacts via shared helper
-from portfolio_engine.config import Config as _Config
-from portfolio_engine.data import load_prices as _load_prices
-from portfolio_engine.returns import simple_returns as _simple_returns
-from portfolio_engine.risk_free import load_risk_free_series as _load_rf
-from portfolio_engine.backtest import run_walk_forward_backtest as _run_wf
-
-_cfg = _Config()
-_prices = _load_prices(_cfg.data_dir / "prices.csv")
-_returns = _simple_returns(_prices)
-_rf = _load_rf(_cfg.data_dir / "rf_dgs3mo.csv", expected_column="DGS3MO")
-_wf504 = _run_wf(_returns, lookback=504, risk_free_rate=_rf, trading_days=_cfg.trading_days)
-_res_dir = Path(getattr(_cfg, "results_dir", Path(__file__).resolve().parents[1] / "results"))
-_res_dir.mkdir(parents=True, exist_ok=True)
-_wf504["daily_returns"].to_csv(result_csv_path(_res_dir, "daily_returns", 504))
-_wf504["summary"].to_csv(result_csv_path(_res_dir, "summary", 504))
-if "weights" in _wf504 and _wf504["weights"] is not None:
-    _wf504["weights"].to_csv(result_csv_path(_res_dir, "weights_history", 504))

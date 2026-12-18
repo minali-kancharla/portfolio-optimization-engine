@@ -19,6 +19,12 @@ class Config:
     risk_free_rate: float = 0.0439  # annual, decimal; DGS3MO on 2026-12-15
     data_dir: Path = PROJECT_ROOT / "data"
     results_dir: Path = PROJECT_ROOT / "results"
+    lookbacks: tuple[int, ...] = (252, 504, 756)  # trailing window lengths, trading days
+    primary_lookback: int = 504  # lookback used for bootstrap and headline figures
+    bootstrap_block_size: int = 21  # trading days per resampled block
+    bootstrap_block_sizes: tuple[int, ...] = (10, 21, 42)  # sensitivity check
+    bootstrap_replicates: int = 10_000
+    bootstrap_seed: int = 2026  # fixed so reported intervals are reproducible
 
     def __post_init__(self) -> None:
         if not self.tickers:
@@ -33,29 +39,18 @@ class Config:
             raise ValueError(
                 "risk_free_rate must be a decimal such as 0.0439, not 4.39"
             )
-
-LB504_DAILY_RETURNS_FILENAME = "lb504_daily_returns.csv"
-LB504_SUMMARY_FILENAME = "lb504_summary.csv"
-LB504_WEIGHTS_HISTORY_FILENAME = "lb504_weights_history.csv"
-
-
-def get_results_dir() -> Path:
-    cfg = Config()
-    res_dir = getattr(cfg, "results_dir", None)
-    if res_dir is not None:
-        return Path(res_dir)
-    return Path(__file__).resolve().parents[2] / "results"
-
-
-_RESULT_KINDS = frozenset({"daily_returns", "summary", "weights_history"})
-
-
-def result_csv_path(results_dir: Path, kind: str, lookback: int) -> Path:
-    """Return the canonical CSV path for a backtest result artifact."""
-    if kind not in _RESULT_KINDS:
-        raise ValueError(
-            f"Unsupported result kind {kind!r}; expected one of {sorted(_RESULT_KINDS)}."
-        )
-    if isinstance(lookback, bool) or not isinstance(lookback, int) or lookback <= 0:
-        raise ValueError("lookback must be a positive integer.")
-    return Path(results_dir) / f"lb{lookback}_{kind}.csv"
+        if not self.lookbacks or any(
+            isinstance(lb, bool) or not isinstance(lb, int) or lb <= 0
+            for lb in self.lookbacks
+        ):
+            raise ValueError("lookbacks must be a non-empty tuple of positive integers")
+        if self.primary_lookback not in self.lookbacks:
+            raise ValueError("primary_lookback must be one of lookbacks")
+        if self.bootstrap_block_size <= 0 or any(
+            b <= 0 for b in self.bootstrap_block_sizes
+        ):
+            raise ValueError("bootstrap block sizes must be positive")
+        if self.bootstrap_block_size not in self.bootstrap_block_sizes:
+            raise ValueError("bootstrap_block_size must be one of bootstrap_block_sizes")
+        if self.bootstrap_replicates <= 0:
+            raise ValueError("bootstrap_replicates must be positive")

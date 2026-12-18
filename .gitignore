@@ -19,9 +19,11 @@ dist/
 # macOS
 .DS_Store
 
-# Downloaded data (reproduced by the download script, not stored in Git)
+# Downloaded data (reproduced by the download scripts, not stored in Git)
 data/*
 !data/.gitkeep
-!data/manifest.jsonresults/
-results/
+!data/manifest.json
 !data/rf_dgs3mo_manifest.json
+
+# Generated outputs (reproduced by scripts/run_backtest.py and friends)
+results/
