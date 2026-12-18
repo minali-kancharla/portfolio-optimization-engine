@@ -24,3 +24,4 @@ data/*
 !data/.gitkeep
 !data/manifest.jsonresults/
 results/
+!data/rf_dgs3mo_manifest.json

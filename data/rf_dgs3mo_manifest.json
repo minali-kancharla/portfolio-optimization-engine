@@ -1,0 +1,9 @@
+{
+  "series_id": "DGS3MO",
+  "source_url": "https://fred.stlouisfed.org/graph/fredgraph.csv?id=DGS3MO",
+  "retrieved_at_utc": "2026-12-18T00:02:54.751910+00:00",
+  "first_date": "1981-09-01",
+  "last_date": "2026-12-16",
+  "row_count": 11817,
+  "sha256": "85d6c44ec246aa3482ab873bffd593a5fa9bcd4c23d2484dde0dfeeae5f5c287"
+}

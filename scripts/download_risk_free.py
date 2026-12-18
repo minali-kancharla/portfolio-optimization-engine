@@ -1,25 +1,18 @@
 """Download FRED DGS3MO (3-Month Treasury yield) CSV and write a SHA-256 manifest."""
 
-import hashlib
+import io
 import json
 from datetime import datetime, timezone
-from pathlib import Path
 from urllib.request import urlopen
 
 import pandas as pd
 
 from portfolio_engine.config import Config
+from portfolio_engine.data import file_sha256
+from portfolio_engine.risk_free import load_risk_free_series
 
 SERIES_ID = "DGS3MO"
 SOURCE_URL = f"https://fred.stlouisfed.org/graph/fredgraph.csv?id={SERIES_ID}"
-
-
-def _sha256_file(path: Path) -> str:
-    digest = hashlib.sha256()
-    with path.open("rb") as handle:
-        for chunk in iter(lambda: handle.read(65536), b""):
-            digest.update(chunk)
-    return digest.hexdigest()
 
 
 def main() -> None:
@@ -34,45 +27,59 @@ def main() -> None:
             f"Refusing to overwrite existing manifest: {out_manifest}"
         )
 
-    out_csv.parent.mkdir(parents=True, exist_ok=True)
-    retrieved_at_utc = datetime.now(timezone.utc).isoformat()
-
     with urlopen(SOURCE_URL, timeout=30) as response:
         raw_bytes = response.read()
 
-    out_csv.write_bytes(raw_bytes)
-
     preview_lines = raw_bytes.decode("utf-8", errors="replace").splitlines()[:5]
-    print("=== First lines of rf_dgs3mo.csv ===")
+    print("=== First lines of downloaded DGS3MO payload ===")
     for line in preview_lines:
         print(line)
 
-    parsed = pd.read_csv(out_csv, na_values=["", "."])
-    date_col = parsed.columns[0]
-    val_col = parsed.columns[1]
+    # Validate payload in memory before writing any files to disk
+    parsed = pd.read_csv(io.BytesIO(raw_bytes), na_values=["", "."])
+    if parsed.shape[1] < 2:
+        raise ValueError("Downloaded DGS3MO CSV must have at least two columns.")
+    if parsed.columns[1] != SERIES_ID:
+        raise ValueError(
+            f"Expected second column to be {SERIES_ID!r}, got {parsed.columns[1]!r}."
+        )
+    n_rows_total = int(len(parsed))
 
-    dt_series = pd.to_datetime(parsed[date_col], errors="coerce")
-    num_series = pd.to_numeric(parsed[val_col], errors="coerce")
-    valid_dates = dt_series[dt_series.notna() & num_series.notna()]
+    out_csv.parent.mkdir(parents=True, exist_ok=True)
+    out_csv.write_bytes(raw_bytes)
+    retrieved_at_utc = datetime.now(timezone.utc).isoformat()
 
-    first_date = (
-        valid_dates.min().strftime("%Y-%m-%d") if not valid_dates.empty else None
-    )
-    last_date = (
-        valid_dates.max().strftime("%Y-%m-%d") if not valid_dates.empty else None
-    )
+    series = load_risk_free_series(out_csv, expected_column=SERIES_ID)
+    n_observations = int(len(series))
+    first_date = series.index[0].strftime("%Y-%m-%d")
+    last_date = series.index[-1].strftime("%Y-%m-%d")
+    digest = file_sha256(out_csv)
 
     manifest = {
         "series_id": SERIES_ID,
+        "units": "percent, annualized",
         "source_url": SOURCE_URL,
         "retrieved_at_utc": retrieved_at_utc,
         "first_date": first_date,
         "last_date": last_date,
-        "row_count": int(len(parsed)),
-        "sha256": _sha256_file(out_csv),
+        "n_rows_total": n_rows_total,
+        "n_observations": n_observations,
+        "sha256": digest,
     }
-    out_manifest.write_text(json.dumps(manifest, indent=2) + "\n")
-    print(f"Wrote {out_csv} and {out_manifest}")
+
+    try:
+        out_manifest.write_text(json.dumps(manifest, indent=2) + "\n")
+    except Exception as exc:
+        raise RuntimeError(
+            f"Failed to write manifest {out_manifest} after writing {out_csv}. "
+            f"Delete {out_csv} (and {out_manifest} if partially created) and rerun."
+        ) from exc
+
+    print(f"first_date: {first_date}")
+    print(f"last_date: {last_date}")
+    print(f"n_rows_total: {n_rows_total}")
+    print(f"n_observations: {n_observations}")
+    print(f"sha256: {digest}")
 
 
 if __name__ == "__main__":
