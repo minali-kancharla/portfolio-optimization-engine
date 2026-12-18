@@ -1,54 +1,39 @@
-# Portfolio Optimization & Risk Analysis Engine
+# Portfolio Optimization Engine
 
-A Python project that studies long-only mean-variance (Markowitz) portfolios of
-five U.S. equities (AAPL, MSFT, NVDA, AMZN, GOOGL). It estimates returns and
-covariances from daily data, builds an efficient frontier, finds the
-maximum-Sharpe portfolio, and compares optimized portfolios with an
-equal-weighted benchmark.
-
-**Status:** under development. Environment and configuration are set up; the
-data and returns code is next.
-
-This is an educational project and **not investment advice.**
+## What It Does and Doesn't Claim
+This project implements a walk-forward portfolio optimization and backtesting engine across five tickers: AAPL, MSFT, NVDA, AMZN, and GOOGL. It evaluates four strategies side by side: `equal_weight` (`1/N`), `min_variance`, `max_sharpe_uncapped`, and `max_sharpe_cap_0.4`. This codebase makes no claim of out-of-sample alpha or superiority over `1/N`. This is an educational project, not investment advice.
 
 ## Setup
+Clone the repository locally with `git clone https://github.com/minali-kancharla/portfolio-optimization-engine.git` and run `cd portfolio-optimization-engine`. Create and activate a Python 3.12 virtual environment using `python3.12 -m venv .venv`, then run `source .venv/bin/activate`. Install the package in editable mode with development and notebook extras via `pip install -e ".[dev,notebook]"` (or pin exact result versions with `requirements-lock.txt` if present). Finally, run `python -m pytest -q` to verify that setup succeeded.
 
-Requires Python 3.10 or newer (developed on 3.12).
-
-```bash
-git clone git@github.com:minali-kancharla/portfolio-optimization-engine.git
-cd portfolio-optimization-engine
-python3.12 -m venv .venv
-source .venv/bin/activate
-python -m pip install -r requirements-lock.txt
-python -m pip install -e ".[dev]"
-```
-
-## Run the tests
+## How to Reproduce
+The download scripts require an internet connection. Because `data/` and `results/` are git-ignored, running these steps on a fresh clone creates them locally.
 
 ```bash
-python -m pytest
+python scripts/download_data.py
+python scripts/download_risk_free.py
+python scripts/run_backtest.py
+python scripts/make_backtest_plots.py
+python scripts/make_frontier_plot.py
+python scripts/build_results_notebook.py
+jupyter nbconvert --to notebook --execute --inplace notebooks/results.ipynb
 ```
 
-## Method (summary)
+A single run script (`scripts/run_all.py`) will replace this manual sequence next.
 
-- Daily simple returns from split- and dividend-adjusted prices
-- Sample mean and covariance, annualized with 252 trading days
-- Risk-free rate: 3-month Treasury yield (FRED series DGS3MO)
-- Constraints: weights are non-negative and sum to 1
-- Performance claims use held-out (walk-forward) returns only
+## Method
+Daily simple returns and sample return moments are annualized using mean ×252 and covariance ×252 across lookback windows of `252`, `504` (primary), and `756` observations. Portfolios are solved with long-only weights via SLSQP under monthly rebalancing with intra-period drift and turnover tracking. When no portfolio has positive expected excess return (tangency undefined, matching the `NoTangencyPortfolioError` condition in `optimizer.py`), the optimizer falls back to minimum variance. Risk-free rate alignment uses each date's latest observation strictly before that date within a 7-day staleness limit, scaled to a daily rate, while cumulative wealth curves anchor at `1.0` on the calendar day (not a trading day) before the first return.
+
+## Results
+Cumulative wealth curves and efficient frontier figures are committed under `docs/figures/` so readers can inspect key visuals immediately on GitHub:
+
+![Lookback 504 Wealth Curves (Log Scale)](docs/figures/lb504_wealth_log.png)
+
+![Efficient Frontier](docs/figures/efficient_frontier.png)
+
+*In-sample frontier (full period, constant risk-free rate), shown for illustration.*
+
+Paired circular block bootstrap 90% confidence intervals (5th–95th percentiles) for Sharpe ratio differences relative to `equal_weight` (`1/N`) are included in the analysis; at the time of writing, all intervals include zero (see the notebook for the current verdicts). For full tables, diagnostics, and rendered outputs without running code locally, see [notebooks/results.ipynb](notebooks/results.ipynb).
 
 ## Limitations
-
-- The five stocks were chosen with hindsight, so results describe this basket
-  and not a strategy that could have been followed in advance.
-- Estimated means are noisy, and optimized weights are sensitive to them.
-
-## Key Findings & Limitations
-
-- **Sensitivity to lookback and period:** Walk-forward results vary across lookbacks (`252`, `504`, `756`) and sample windows, with no consistent out-of-sample advantage over `equal_weight` (`1/N`).
-- **Selection and survivorship bias:** The asset universe was chosen with hindsight, so all strategies benefit from selection and survivorship.
-- **Short out-of-sample windows:** Out-of-sample windows span roughly 2 to 4 years, leaving wide sampling uncertainty.
-- **Correlation limits diversification:** High correlations across assets limit the volatility reduction from minimum-variance optimization.
-- **Constant risk-free rate look-ahead:** Optimization currently uses a constant `risk_free_rate` rather than the historical rate known at each decision date (addressed next via FRED `DGS3MO`).
-- **Annualized yield approximation:** `DGS3MO` is quoted as an annualized bond-equivalent yield in percent; dividing by `trading_days` (e.g., 252) for a daily rate is a standard approximation rather than an exact day-count/compounding conversion.
+Known limitations: the five tickers (`AAPL`, `MSFT`, `NVDA`, `AMZN`, `GOOGL`) are hindsight-selected, and the out-of-sample evaluation window is short. Results depend on lookback window length and sample end date, and sample expected returns are noisy while asset correlations are high. The backtest models zero transaction costs, and Yahoo's adjusted prices can be revised, so a fresh download may not match the saved SHA-256 manifest and results can shift. The frontier script uses a constant risk-free rate while the backtest uses the historical series. Results reproduce to about 1e-8 across machines and library versions, not bit-for-bit. Finally, the two fallbacks at lookback `252` (rebalances at the end of Dec 2022 and Jan 2023) come from trailing windows dominated by the 2022 selloff.
