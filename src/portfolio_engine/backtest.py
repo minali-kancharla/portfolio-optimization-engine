@@ -405,7 +405,12 @@ def run_walk_forward_backtest(
         win = trailing_window(returns, as_of=reb_date, lookback=window_len)
         mu_win = annualized_mean_returns(win, trading_days=td)
         cov_win = annualized_covariance(win, trading_days=td)
-        strat_results = _compute_strategy_weights(mu_win, cov_win, rf)
+        rf_at_rebalance = (
+            risk_free_as_of(risk_free_rate, reb_date)
+            if isinstance(risk_free_rate, pd.Series)
+            else float(risk_free_rate)
+        )
+        strat_results = _compute_strategy_weights(mu_win, cov_win, rf_at_rebalance)
 
         hold_df = returns.loc[hold_index]
 

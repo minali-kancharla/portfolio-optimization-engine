@@ -6,13 +6,12 @@ import numpy as np
 import pandas as pd
 
 
-def max_drawdown(returns: pd.Series) -> float:
+def compute_max_drawdown(returns: pd.Series | np.ndarray | list[float]) -> float:
     """Compute peak-to-trough maximum drawdown (<= 0.0) on wealth anchored at 1.0."""
-    if not isinstance(returns, pd.Series):
-        raise TypeError("'returns' must be a pandas Series.")
-    clean = pd.to_numeric(returns, errors="raise").dropna()
+    s = returns if isinstance(returns, pd.Series) else pd.Series(returns)
+    clean = pd.to_numeric(s, errors="raise").dropna()
     if clean.empty:
-        raise ValueError("'returns' must contain at least one finite observation.")
+        raise ValueError("'returns' must be non-empty and contain at least one finite observation.")
     arr = clean.to_numpy(dtype=float)
     if not np.all(np.isfinite(arr)):
         raise ValueError("'returns' must contain only finite values.")
@@ -25,6 +24,9 @@ def max_drawdown(returns: pd.Series) -> float:
     return float(np.min(drawdowns))
 
 
+max_drawdown = compute_max_drawdown
+
+
 def summarize_period_returns(
     period_returns: pd.Series,
     risk_free_rate: float | pd.Series = 0.0,
@@ -32,8 +34,8 @@ def summarize_period_returns(
 ) -> dict[str, float]:
     """
     Compute realized performance metrics over a sequence of periodic returns,
-    including arithmetic annualized return, CAGR, annualized volatility,
-    Sharpe ratio, cumulative return, and max drawdown.
+    including annualized return, CAGR, annualized volatility, Sharpe ratio,
+    cumulative return, and max drawdown.
     """
     if not isinstance(period_returns, pd.Series):
         raise TypeError("'period_returns' must be a pandas Series.")
@@ -45,7 +47,7 @@ def summarize_period_returns(
 
     clean = pd.to_numeric(period_returns, errors="raise").dropna()
     if clean.empty:
-        raise ValueError("'period_returns' must contain at least one observation.")
+        raise ValueError("'period_returns' must be non-empty.")
     arr = clean.to_numpy(dtype=float)
     if not np.all(np.isfinite(arr)):
         raise ValueError("'period_returns' must contain only finite values.")
@@ -58,7 +60,7 @@ def summarize_period_returns(
     cagr = float(wealth[-1] ** (tdays / n_days) - 1.0)
     arithmetic_annual_return = float(np.mean(arr) * tdays)
     annualized_volatility = float(np.std(arr, ddof=1) * np.sqrt(tdays)) if n_days > 1 else 0.0
-    mdd = max_drawdown(clean)
+    mdd = compute_max_drawdown(clean)
 
     if isinstance(risk_free_rate, pd.Series):
         aligned_rf = risk_free_rate.reindex(clean.index)
@@ -92,6 +94,7 @@ def summarize_period_returns(
         )
 
     return {
+        "annualized_return": arithmetic_annual_return,
         "arithmetic_annual_return": arithmetic_annual_return,
         "cagr": cagr,
         "annualized_volatility": annualized_volatility,
